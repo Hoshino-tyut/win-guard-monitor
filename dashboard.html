@@ -129,6 +129,18 @@
       padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); font-size: 13px;
     }
+    .tabs { display:flex; gap:24px; border-bottom:1px solid var(--border); margin:16px 0 22px }
+    .tabs a { color:var(--text-muted); padding:10px 0; font-size:14px; text-decoration:none; font-weight:600 }
+    .tabs a[aria-current=page] { color:var(--accent); border-bottom:2px solid }
+    #dust .actions { margin:14px 0 }
+    #dust .field { flex:1 1 220px; min-width:0 }
+    #dust .btn:disabled { opacity:.5; cursor:default }
+    #dust .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; margin:16px 0 }
+    #dust strong { display:block; font-size:24px; margin-top:6px }
+    #dust td { overflow-wrap:anywhere; min-width:100px; white-space:pre-wrap }
+    #dust .sub { line-height:1.8; overflow-wrap:anywhere; white-space:pre-line }
+    #dustStatus,#dustWarning { color:var(--warn) }
+    #dust h2 { font-size:18px; margin:0 0 6px }
   </style>
 </head>
 <body>
@@ -147,6 +159,11 @@
     </div>
   </div>
 
+  <nav class="tabs" aria-label="功能">
+    <a id="monitorTab" href="#monitor">网络与 API 监控</a>
+    <a id="dustTab" href="#dust">电脑变动对比</a>
+  </nav>
+  <section id="monitorPanel">
   <!-- MODULE 1: IP PURITY & GOOGLE 1S LATENCY / JITTER -->
   <div class="section-label">一、IP 纯净度 · 精细地区 · 谷歌每秒延迟与波动</div>
 
@@ -375,6 +392,37 @@
       </table>
     </div>
   </div>
+  </section>
+  <section id="dust" hidden>
+    <div class="card">
+      <h2>Dust · 电脑变动对比</h2>
+      <div class="sub">安装软件前拍一份快照，装完再对比当前状态。只读检查系统，不会自动删除软件、自启项或任务。变化也可能来自系统后台更新。</div>
+      <div class="actions">
+        <div class="field"><input id="dustNote" maxlength="80" aria-label="快照备注" placeholder="快照备注（可选），例如 安装开发工具前"></div>
+        <button class="btn primary" id="capture">拍一次快照</button>
+        <button class="btn" id="latest">最新快照对比当前</button>
+      </div>
+      <div class="actions">
+        <div class="field"><label for="baseline">基准快照</label><select id="baseline"></select></div>
+        <div class="field"><label for="target">对比目标</label><select id="target"></select></div>
+        <button class="btn" id="compare">开始对比</button>
+        <button class="btn danger" id="removeSnapshot">删除基准快照</button>
+      </div>
+      <div class="sub" id="dustStatus" role="status"></div>
+      <div class="sub" id="dustWarning"></div>
+      <div class="sub">环境变量仅记录名称，疑似密钥会标注。PATH、启动命令和任务参数可能含隐私，分享报告前请检查。</div>
+    </div>
+    <div id="dustReport" hidden>
+      <div class="metrics" id="dustMetrics"></div>
+      <div class="card">
+        <div class="actions"><h2 style="flex:1">变动明细</h2><button class="btn" id="exportDust">导出 Markdown</button></div>
+        <div class="sub" id="dustRange"></div>
+        <div class="table-wrap">
+          <table><thead><tr><th>变动</th><th>来源</th><th>之前</th><th>之后</th></tr></thead><tbody id="dustRows"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -470,6 +518,7 @@
     const tip = document.getElementById('gTip');
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.parentElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
@@ -700,6 +749,107 @@
   setInterval(fetchTokens, 10000);
   setInterval(fetchApis, 15000);
   setInterval(fetchLogs, 5000);
+</script>
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const base = el('baseline'), target = el('target'), status = el('dustStatus');
+  const title = s => [s.time, s.note, s.failures.length ? '⚠ ' + s.failures.length + ' 项异常' : ''].filter(Boolean).join(' · ');
+  const item = x => x ? [x.name, x.detail].filter(Boolean).join(' · ') : '—';
+  let list = [], busy = false, markdown = '';
+  function controls() {
+    const a = list.find(s => s.id === base.value);
+    const b = list.find(s => s.id === target.value);
+    base.disabled = target.disabled = busy || !list.length;
+    el('latest').disabled = busy || !list.length || !!list[0].broken;
+    el('compare').disabled = busy || !a || a.broken || !!b?.broken || base.value === target.value;
+    el('removeSnapshot').disabled = busy || !a;
+    el('capture').disabled = busy;
+    const warnings = [a,b].filter(Boolean).flatMap(s => s.failures.map(f => title(s) + ' · ' + f));
+    el('dustWarning').textContent = [...new Set(warnings)].join('\n');
+  }
+  function showReport(r) {
+    el('dustReport').hidden = !r;
+    if (!r) return;
+    const count = (pattern, all=false) => r.changes.filter(c => pattern.test(c.source) && (all || c.kind === '新增')).length;
+    const metrics = [['新增开机自启',count(/Folder|Run/)],['新增计划任务',count(/Tasks/)],
+      ['新装软件',count(/Apps/)],['PATH 变化',count(/Path/,true)],['失败或缺失',r.failures.length]];
+    el('dustMetrics').replaceChildren(...metrics.map(([label,n],i) => {
+      const card = document.createElement('div'), value = document.createElement('strong');
+      card.className = 'card'; card.textContent = label; value.textContent = n + ' 项';
+      value.style.color = n ? (i===4 ? 'var(--warn)' : 'var(--accent)') : 'var(--text-muted)';
+      card.append(value); return card;
+    }));
+    const range = r.before + '  →  ' + r.after;
+    const summary = (r.failures.length ? '部分来源未能对比，以下仅统计成功项。' : '') +
+      (r.changes.length ? '共发现 ' + r.changes.length + ' 项变动。' : (r.failures.length ? '已成功对比的范围内未发现变动。' : '未发现变动。'));
+    el('dustRange').textContent = [range,summary,...r.failures].join('\n');
+    el('dustRange').style.color = r.failures.length ? 'var(--warn)' : '';
+    const clean = v => String(v).replace(/[\r\n]+/g,' ').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/([\\|`*_\[\]])/g,'\\$1');
+    const lines = ['# Dust 电脑变动报告','',clean(range),'',summary,'','只读对比，变化可能来自系统后台更新。分享前请检查路径和命令参数。','',
+      ...metrics.map(([label,n]) => '- ' + label + ' ' + n + ' 项'), ...r.failures.map(f => '- ⚠ ' + clean(f)),
+      '', '| 变动 | 来源 | 之前 | 之后 |','| --- | --- | --- | --- |'];
+    el('dustRows').replaceChildren(...r.changes.map(c => {
+      const row = document.createElement('tr'), cells = [c.kind,c.label,item(c.before),item(c.after)];
+      cells.forEach(v => row.insertCell().textContent = v);
+      row.cells[0].style.color = {新增:'var(--ok)',消失:'var(--err)',变化:'var(--warn)'}[c.kind];
+      lines.push('| ' + cells.map(clean).join(' | ') + ' |');
+      return row;
+    }));
+    markdown = lines.join('\n');
+  }
+  async function run(job) {
+    if (busy) return;
+    busy = true; controls();
+    status.textContent = job?.action === 'compare' ? '正在对比…' : '正在处理…';
+    try {
+      let data, post = job;
+      do {
+        const res = await fetch('/api/dust',{method:post?'POST':'GET',headers:{'X-Dust':'1','Content-Type':'application/json'},body:JSON.stringify(post)});
+        data = await res.json();
+        if (!res.ok || data.error) throw Error(data.error || '请求失败');
+        post = undefined;
+        if (data.busy) await new Promise(resolve => setTimeout(resolve,400));
+      } while (data.busy);
+      const previous = base.value, dest = target.value;
+      list = data.snapshots;
+      base.replaceChildren(...list.map(s => new Option(title(s),s.id)));
+      target.replaceChildren(new Option('当前状态（不保存）','live'),...list.map(s => new Option(title(s),s.id)));
+      if (job?.action === 'capture') el('dustNote').value = '';
+      else {
+        if (list.some(s => s.id === previous)) base.value = previous;
+        if (list.some(s => s.id === dest)) target.value = dest;
+      }
+      showReport(data.report);
+      status.textContent = list.length ? (data.message || '本地快照 ' + list.length + ' 份') : '还没有快照，先拍一份作为基准。';
+    } catch (e) { status.textContent = '操作失败 · ' + e.message; showReport(null); }
+    finally { busy = false; controls(); }
+  }
+  base.onchange = target.onchange = controls;
+  el('capture').onclick = () => run({action:'capture',note:el('dustNote').value});
+  el('compare').onclick = () => run({action:'compare',id:base.value,target:target.value});
+  el('latest').onclick = () => { base.selectedIndex=0; target.value='live'; controls(); el('compare').click(); };
+  el('removeSnapshot').onclick = () => {
+    if (confirm('永久删除这份本地快照？\n' + base.selectedOptions[0].text)) run({action:'delete',id:base.value});
+  };
+  el('exportDust').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff',markdown],{type:'text/markdown;charset=utf-8'}));
+    a.download = 'Dust-' + Date.now() + '.md'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href),1000);
+  };
+  function switchTab() {
+    const dust = location.hash === '#dust';
+    el('monitorPanel').hidden = dust; el('dust').hidden = !dust;
+    el('monitorTab').setAttribute('aria-current',dust?'false':'page');
+    el('dustTab').setAttribute('aria-current',dust?'page':'false');
+    if (dust) run(); else drawGoogleChart();
+    window.scrollTo(0,0);
+  }
+  window.addEventListener('hashchange',switchTab);
+  window.addEventListener('focus',() => { if (!el('dust').hidden) run(); });
+  switchTab();
+})();
 </script>
 </body>
 </html>

@@ -566,11 +566,30 @@ function Add-DisconnectLog([string]$Level, [string]$Code, [string]$Reason, [stri
     try { Add-Content -Path $LogFilePath -Value ($entry | ConvertTo-Json -Compress) -Encoding UTF8 } catch {}
 }
 
+# Dust has a single writer. Neither the HTTP loop nor the tray waits for collection.
+$dustScript = Join-Path $PSScriptRoot 'dust.ps1'
+. $dustScript
+[void](Submit-DustRequest $shared @{action='refresh'})
+$dustPs = [powershell]::Create()
+[void]$dustPs.AddScript({
+    param($State,$ScriptFile,$Dir)
+    $ErrorActionPreference = 'Stop'
+    try {
+        . $ScriptFile
+        Invoke-DustWorker $State $Dir
+    } catch {
+        $State.DustFatal = $_.Exception.Message
+        $State.DustBusy = $false
+    }
+}).AddArgument($shared).AddArgument($dustScript).AddArgument((Join-Path $DataDir 'snapshots'))
+$dustHandle = $dustPs.BeginInvoke()
+
 # Embedded HTTP Server Runspace
 $webPort = if ($cfg.webPort -gt 0) { [int]$cfg.webPort } else { 25776 }
 $httpPs = [powershell]::Create()
 [void]$httpPs.AddScript({
-    param($Shared, $Port, $DashPath)
+    param($Shared, $Port, $DashPath, $DustScript)
+    . $DustScript
     function Mask-K($k) {
         if ([string]::IsNullOrWhiteSpace($k)) { return "" }
         if ($k.Length -le 8) { return "****" }
@@ -600,6 +619,24 @@ $httpPs = [powershell]::Create()
             if ($path -eq "/" -or $path -eq "/index.html") {
                 $contentType = "text/html; charset=utf-8"
                 $body = if (Test-Path $DashPath) { Get-Content -Path $DashPath -Raw -Encoding UTF8 } else { "<h1>dashboard.html not found</h1>" }
+            }
+            elseif ($path -eq '/api/dust') {
+                $resp.Headers['Cache-Control'] = 'no-store'
+                if ($req.Headers['X-Dust'] -ne '1' -or
+                    ($req.Headers['Origin'] -and $req.Headers['Origin'] -ne "http://127.0.0.1:$Port")) {
+                    $resp.StatusCode = 403
+                    $body = '{"error":"仅限本地仪表盘"}'
+                } elseif ($Shared.DustFatal) {
+                    $body = @{error=$Shared.DustFatal} | ConvertTo-Json -Compress
+                } elseif ($req.HttpMethod -eq 'GET') {
+                    $body = if ($Shared.DustBusy) { '{"busy":true}' } else { $Shared.DustJson }
+                } elseif ($req.HttpMethod -eq 'POST' -and $req.ContentLength64 -gt 0 -and $req.ContentLength64 -le 4096) {
+                    $reader = [IO.StreamReader]::new($req.InputStream,[Text.Encoding]::UTF8)
+                    try { $job = ConvertFrom-Json -InputObject $reader.ReadToEnd() -ErrorAction Stop }
+                    finally { $reader.Dispose() }
+                    if (Submit-DustRequest $Shared $job) { $body = '{"busy":true}' }
+                    else { $resp.StatusCode = 409; $body = '{"error":"后台忙，请稍后重试"}' }
+                } else { $resp.StatusCode = 400; $body = '{"error":"请求无效"}' }
             }
             elseif ($path -eq "/api/network") {
                 $body = "{`"proxy`":`"$($Shared.ProxyUri)`",`"google`":$($Shared.GoogleSummaryJson),`"ip`":$($Shared.IpPurityJson),`"progress`":$($Shared.AgentProgressJson)}"
@@ -784,7 +821,7 @@ $httpPs = [powershell]::Create()
         }
     }
     try { $listener.Stop(); $listener.Close() } catch {}
-}).AddArgument($shared).AddArgument($webPort).AddArgument($DashboardPath)
+}).AddArgument($shared).AddArgument($webPort).AddArgument($DashboardPath).AddArgument($dustScript)
 $httpHandle = $httpPs.BeginInvoke()
 
 # ===== Floating Desktop Widget + 8s Smooth-Fade Android Bugdroid Peek =====
@@ -1123,6 +1160,8 @@ $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $itemToggleWidget = $menu.Items.Add("显示/隐藏 桌面提示板")
 $itemTogglePeek   = $menu.Items.Add("8秒贴边变安卓小人: 开")
 $itemOpen         = $menu.Items.Add("打开监控面板 (http://127.0.0.1:$webPort)")
+$itemDustCapture  = $menu.Items.Add("拍一次电脑快照")
+$itemDustOpen     = $menu.Items.Add("打开变动对比页")
 $itemIp           = $menu.Items.Add("重新检测 IP 纯净度")
 $itemCfg          = $menu.Items.Add("打开配置文件")
 $menu.Items.Add("-") | Out-Null
@@ -1139,6 +1178,13 @@ $itemTogglePeek.Add_Click({
     if (-not $peekState.Enabled -and $peekState.IsPeeking) { & $exitPeekMode }
 })
 $itemOpen.Add_Click($openWeb)
+$itemDustOpen.Add_Click({ Start-Process "http://127.0.0.1:$webPort/#dust" })
+$itemDustCapture.Add_Click({
+    $msg = if ($shared.DustFatal) { $shared.DustFatal }
+    elseif (Submit-DustRequest $shared @{action='capture'; note='托盘快照'; tray=$true}) { '正在后台采集…' }
+    else { '已有任务正在执行，请稍后重试' }
+    $notifyIcon.ShowBalloonTip(3000,'Dust 电脑变动对比',$msg,[Windows.Forms.ToolTipIcon]::Info)
+})
 $notifyIcon.Add_DoubleClick({
     if ($peekState.IsPeeking) { & $exitPeekMode }
     elseif (-not $form.Visible) { $peekState.IdleSec = 0; $form.Show(); $form.BringToFront() }
@@ -1218,6 +1264,10 @@ $gTimer.Add_Tick({
 $pollTimer = New-Object System.Windows.Forms.Timer
 $pollTimer.Interval = 250
 $pollTimer.Add_Tick({
+    if ($shared.DustNotice) {
+        $notifyIcon.ShowBalloonTip(4000,'Dust 电脑变动对比',$shared.DustNotice,[Windows.Forms.ToolTipIcon]::Info)
+        $shared.DustNotice = $null
+    }
     # 1. Google 1s result
     if ($st.GBusy -and $st.GHandle -and $st.GHandle.IsCompleted) {
         try {
@@ -1512,6 +1562,7 @@ try {
     [System.Windows.Forms.Application]::Run()
 } finally {
     $shared.Running = $false
+    try { $dustPs.Stop(); $dustPs.Dispose() } catch {}
     try { $httpPs.Dispose() } catch {}
     if ($mutex) { try { $mutex.ReleaseMutex() } catch {}; $mutex.Dispose() }
 }
