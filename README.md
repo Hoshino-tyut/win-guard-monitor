@@ -8,6 +8,16 @@
 ### 立即下载（Windows 10 / 11 免安装版）
 - **一键下载安装包**：[NetApiMonitor-Windows.zip](release/NetApiMonitor-Windows.zip)（下载后解压，双击 **`启动监控.bat`** 即可直接运行）
 
+### [离线互动教程 · 5 步学会用 Dust 对比电脑变动](docs/interactive-demo.html)
+
+升级软件后，开机多了什么？跟着高亮框点一遍，从监控总览进入 Dust，给快照写备注、留底、对比当前状态，再看懂分色明细，练习导出 Markdown 报告。
+
+解压 Windows 版后，双击 `docs/interactive-demo.html` 即可离线试玩。在 GitHub 上可点上方链接，选择 **Download raw file** 下载后打开。教程由「点这里（ClickHere）」制作，使用真实界面截图和示例数据，无需启动监控，也不会读取电脑配置、写入快照或实际下载报告。
+
+[![试玩预览，点击高亮的「电脑变动对比」进入 Dust](docs/demo-preview.png)](docs/interactive-demo.html)
+
+[查看第 5 步的分色差异和报告导出预览](docs/demo-report.png)
+
 ---
 
 ## 核心功能
