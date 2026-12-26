@@ -37,7 +37,16 @@
   - **零 Token 消耗自动测活（模型数 + 延迟）+ 快捷改余额**：`OpenAI / GPT`、`Google Gemini`（`x-goog-api-key` 鉴权）、`xAI Grok`、`MiniMax`、`华为云 MaaS / 盘古`、`蚂蚁数科 MaaS`
   - **自定义手动记录**：支持任意其他服务商
 - 切换预设自动联动默认接口地址、币种（CNY / USD）以及是否走本地代理。
-- **今日 / 本月 / 本年三维度 Token 费用统计**：自动扫描本地对话日志，按未命中缓存输入、缓存命中、输出三档可自定义单价与汇率，实时统计对话次数、Token 消耗量并折合人民币。
+- **今日 / 本月 / 本年三维度 Token 费用统计**：按智能体列出调用次数、Token 与参考人民币费用。按本地时间归档，合计为输入（含缓存）加输出。推理 Token 不再额外相加。各智能体共用可调整的未缓存输入、缓存读取和输出单价及汇率，汇总后再四舍五入，可能与分项相加相差几分钱。**估算值不代表实际账单扣款。**
+
+| 本机数据源（相对用户目录） | 统计方式 |
+| --- | --- |
+| Antigravity · `.gemini/antigravity/brain/**/transcript.jsonl` | 新输入和缓存读取分开记录，按有用量的响应计次 |
+| Codex · `.codex/{sessions,archived_sessions}/**/rollout-*.jsonl` | 同一会话只选一份，按累计用量增量计入事件当天。只有单次用量时使用单次值 |
+| Grok · `.grok/sessions/**/usage.json` | 以每轮结束时间和 modelCalls 为准。缺少分轮记录时使用会话汇总，缺少有效统计文件时读取同目录 updates.jsonl 的完成事件 |
+| Copilot · `.copilot/session-state/**/events.jsonl` | 只计 session.usage_record，按用量 ID 去重 |
+
+`tokens.ps1` 只读本机用量日志，不读取账号配置或密钥，不联网、不调用模型、不消耗额度。可单独运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tokens.ps1`。缺失、损坏或已压缩的日志（包括 DSH 的 zstd 会话和 Codex 的 .zst 文件）可能导致统计偏低。完整监控程序的网络探测和 API 余额查询是独立功能，仍会联网。
 
 ### 4. 代理与网络掉线日志查询
 - 连续 2 秒异常自动记入本地 `data/disconnect_logs.jsonl`（保留最近 500 条，重启不丢），恢复时自动记录**本次掉线持续秒数**。
@@ -63,7 +72,7 @@
 ## 制作思路与技术原理
 
 ### 1. 为什么选择 PowerShell + .NET 而不是 Electron / Python？
-- **零环境依赖**：Windows 10/11 原生自带 PowerShell 5.1 与完整 .NET Framework（内置 `System.Windows.Forms`、`System.Drawing`、`System.Net.HttpListener`），无需让用户安装任何运行库或打包上百 MB 的浏览器内核，整个工程压缩后仅 **36 KB**。
+- **零环境依赖**：Windows 10/11 原生自带 PowerShell 5.1 与完整 .NET Framework（内置 `System.Windows.Forms`、`System.Drawing`、`System.Net.HttpListener`），无需让用户安装任何运行库或打包上百 MB 的浏览器内核，核心监控脚本约几十 KB，含离线互动演示的完整发布包约 **1.5 MB**。
 - **极低开销**：后台常驻仅几十 MB 内存，非常适合长期挂机监控。
 
 ### 2. 单进程多 Runspace 异步架构
@@ -145,9 +154,10 @@ Dust 在独立 PowerShell 运行空间中只读检查系统。每个来源独立
 
 ### 本地验证
 
-在项目根目录运行以下命令，使用 Windows PowerShell 5.1 检查脚本语法，并用临时目录测试快照解析、差异和失败处理。无需安装测试框架。
+在项目根目录运行以下命令，使用 Windows PowerShell 5.1 检查脚本语法，并用临时目录测试多智能体用量、跨日去重、费用折算以及快照解析、差异和失败处理。无需安装测试框架。
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-tokens.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-dust.ps1
 ```
 

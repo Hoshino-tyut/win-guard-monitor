@@ -372,97 +372,6 @@ $ipPurityBlock = {
     return $info
 }
 
-$tokenScanBlock = {
-    param($Pricing)
-    $brainDir = Join-Path $env:USERPROFILE ".gemini\antigravity\brain"
-    $now = Get-Date
-    $todayStart = $now.Date
-    $monthStart = Get-Date -Year $now.Year -Month $now.Month -Day 1 -Hour 0 -Minute 0 -Second 0
-    $yearStart  = Get-Date -Year $now.Year -Month 1 -Day 1 -Hour 0 -Minute 0 -Second 0
-
-    $todayConvs = 0; $totalConvs = 0
-    $todayUserMsgs = 0; $todayCalls = 0; $todayIn = 0L; $todayCache = 0L; $todayOut = 0L
-    $monthUserMsgs = 0; $monthCalls = 0; $monthIn = 0L; $monthCache = 0L; $monthOut = 0L
-    $yearUserMsgs  = 0; $yearCalls  = 0; $yearIn  = 0L; $yearCache  = 0L; $yearOut  = 0L
-    $totalUserMsgs = 0; $totalCalls = 0; $totalIn = 0L; $totalCache = 0L; $totalOut = 0L
-
-    if (Test-Path $brainDir) {
-        $dirs = Get-ChildItem -Path $brainDir -Directory -ErrorAction SilentlyContinue
-        $totalConvs = @($dirs).Count
-        $logs = Get-ChildItem -Path $brainDir -Filter "transcript.jsonl" -Recurse -Depth 3 -ErrorAction SilentlyContinue
-        foreach ($lf in $logs) {
-            $hitToday = $false
-            try {
-                $lines = Get-Content -Path $lf.FullName -Encoding UTF8 -ErrorAction SilentlyContinue
-                foreach ($line in $lines) {
-                    if ($line -notmatch 'USER_INPUT|input_tokens|output_tokens') { continue }
-                    try {
-                        $o = $line | ConvertFrom-Json
-                        $isToday = $false; $isMonth = $false; $isYear = $false
-                        if ($o.created_at) {
-                            $dt = [DateTime]::Parse($o.created_at).ToLocalTime()
-                            if ($dt -ge $yearStart)  { $isYear = $true }
-                            if ($dt -ge $monthStart) { $isMonth = $true }
-                            if ($dt -ge $todayStart) { $isToday = $true; $hitToday = $true }
-                        }
-                        if ($o.type -eq "USER_INPUT") {
-                            $totalUserMsgs++
-                            if ($isYear)  { $yearUserMsgs++ }
-                            if ($isMonth) { $monthUserMsgs++ }
-                            if ($isToday) { $todayUserMsgs++ }
-                        }
-                        if ($o.input_tokens -or $o.output_tokens) {
-                            $inT = [long]$o.input_tokens; $caT = [long]$o.cache_read_tokens; $ouT = [long]$o.output_tokens
-                            $totalCalls++; $totalIn += $inT; $totalCache += $caT; $totalOut += $ouT
-                            if ($isYear)  { $yearCalls++;  $yearIn  += $inT; $yearCache  += $caT; $yearOut  += $ouT }
-                            if ($isMonth) { $monthCalls++; $monthIn += $inT; $monthCache += $caT; $monthOut += $ouT }
-                            if ($isToday) { $todayCalls++; $todayIn += $inT; $todayCache += $caT; $todayOut += $ouT }
-                        }
-                    } catch {}
-                }
-            } catch {}
-            if ($hitToday) { $todayConvs++ }
-        }
-    }
-
-    $inRate = if ($Pricing -and $Pricing.inputUsdPerM) { [double]$Pricing.inputUsdPerM } else { 2.0 }
-    $caRate = if ($Pricing -and $Pricing.cacheUsdPerM) { [double]$Pricing.cacheUsdPerM } else { 0.2 }
-    $ouRate = if ($Pricing -and $Pricing.outputUsdPerM) { [double]$Pricing.outputUsdPerM } else { 12.0 }
-    $fx     = if ($Pricing -and $Pricing.usdToCny) { [double]$Pricing.usdToCny } else { 7.25 }
-
-    function Calc-Cny($inV, $caV, $ouV) {
-        $unc = [Math]::Max(0L, $inV - $caV)
-        return [Math]::Round((($unc / 1000000.0) * $inRate + ($caV / 1000000.0) * $caRate + ($ouV / 1000000.0) * $ouRate) * $fx, 2)
-    }
-
-    return [PSCustomObject]@{
-        available     = (Test-Path $brainDir)
-        todayConvs    = $todayConvs
-        totalConvs    = $totalConvs
-        todayUserMsgs = $todayUserMsgs
-        todayCalls    = $todayCalls
-        todayInTok    = $todayIn
-        todayCacheTok = $todayCache
-        todayOutTok   = $todayOut
-        todayTotalTok = ($todayIn + $todayOut)
-        todayCny      = (Calc-Cny $todayIn $todayCache $todayOut)
-        monthUserMsgs = $monthUserMsgs
-        monthTotalTok = ($monthIn + $monthOut)
-        monthCny      = (Calc-Cny $monthIn $monthCache $monthOut)
-        yearUserMsgs  = $yearUserMsgs
-        yearTotalTok  = ($yearIn + $yearOut)
-        yearCny       = (Calc-Cny $yearIn $yearCache $yearOut)
-        totalUserMsgs = $totalUserMsgs
-        totalTok      = ($totalIn + $totalOut)
-        totalCny      = (Calc-Cny $totalIn $totalCache $totalOut)
-        inputUsdPerM  = $inRate
-        cacheUsdPerM  = $caRate
-        outputUsdPerM = $ouRate
-        usdToCny      = $fx
-        updatedAt     = (Get-Date).ToString("HH:mm:ss")
-    }
-}
-
 function Get-LiveAgentProgress {
     $brainDir = Join-Path $env:USERPROFILE ".gemini\antigravity\brain"
     if (-not (Test-Path $brainDir)) {
@@ -1197,7 +1106,7 @@ $st = @{
     GJob = $null; GHandle = $null; GBusy = $false
     IpJob = $null; IpHandle = $null; IpBusy = $false; LastIp = [DateTime]::MinValue
     ApiJob = $null; ApiHandle = $null; ApiBusy = $false; LastApi = [DateTime]::MinValue
-    LastTok = [DateTime]::MinValue
+    LastTok = [DateTime]::MinValue; TokenHandle = $null
     MaxPts = if ($cfg.maxHistoryPoints -gt 20) { [int]$cfg.maxHistoryPoints } else { 300 }
     IsDown = $false
     DownSince = [DateTime]::MinValue
@@ -1261,6 +1170,9 @@ $gTimer.Add_Tick({
 })
 
 # Main Poll Timer (250ms)
+$tokenScript = Join-Path $PSScriptRoot 'tokens.ps1'
+$tokenCache = @{}
+$tokenWorker = [PowerShell]::Create()
 $pollTimer = New-Object System.Windows.Forms.Timer
 $pollTimer.Interval = 250
 $pollTimer.Add_Tick({
@@ -1536,21 +1448,28 @@ $pollTimer.Add_Tick({
         }
     }
 
-    # 4. Today Token & RMB cost scan (every 10s or on demand)
-    if ($shared.TriggerTokenScan -or (((Get-Date) - $st.LastTok).TotalSeconds -ge 10)) {
+    # 4. Only one local scan at a time. Keep disk I/O off the UI thread.
+    if (!$st.TokenHandle -and ($shared.TriggerTokenScan -or ((Get-Date) - $st.LastTok).TotalSeconds -ge 10)) {
         $shared.TriggerTokenScan = $false
         $st.LastTok = Get-Date
+        $tokenWorker.Commands.Clear()
+        $tokenWorker.Streams.Error.Clear()
+        [void]$tokenWorker.AddCommand($tokenScript).AddParameter('Pricing',$shared.TokenPricing).AddParameter('Cache',$tokenCache)
+        $st.TokenHandle = $tokenWorker.BeginInvoke()
+    }
+    if ($st.TokenHandle -and $st.TokenHandle.IsCompleted) {
         try {
-            $ts = & $tokenScanBlock $shared.TokenPricing
-            $shared.TokenStatsJson = ($ts | ConvertTo-Json -Compress)
+            $ts = $tokenWorker.EndInvoke($st.TokenHandle)[0]
+            if (!$ts) { throw 'No usage statistics' }
+            $shared.TokenStatsJson = ($ts | ConvertTo-Json -Depth 5 -Compress)
             function Fmt-T($v) {
                 if ($v -ge 1000000) { return "$([Math]::Round($v / 1000000.0, 2))M" }
                 if ($v -ge 1000) { return "$([Math]::Round($v / 1000.0, 1))K" }
                 return "$v"
             }
             $wTok.Text  = "日:$(Fmt-T $ts.todayTotalTok)(¥$($ts.todayCny)) | 月:$(Fmt-T $ts.monthTotalTok)(¥$($ts.monthCny))"
-            $wTok2.Text = "年:$(Fmt-T $ts.yearTotalTok)(¥$($ts.yearCny)) | 对话:$($ts.todayUserMsgs)/$($ts.monthUserMsgs)次"
-        } catch {}
+            $wTok2.Text = "年:$(Fmt-T $ts.yearTotalTok)(¥$($ts.yearCny)) | 调用:$($ts.todayCalls)/$($ts.monthCalls)次"
+        } catch { $wTok2.Text = "本地用量扫描失败，稍后重试" } finally { $st.TokenHandle = $null }
     }
 })
 
@@ -1562,6 +1481,7 @@ try {
     [System.Windows.Forms.Application]::Run()
 } finally {
     $shared.Running = $false
+    try { $tokenWorker.Stop(); $tokenWorker.Dispose() } catch {}
     try { $dustPs.Stop(); $dustPs.Dispose() } catch {}
     try { $httpPs.Dispose() } catch {}
     if ($mutex) { try { $mutex.ReleaseMutex() } catch {}; $mutex.Dispose() }

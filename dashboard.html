@@ -123,6 +123,12 @@
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--text-muted); font-weight: 600; font-size: 12px; }
     tr:last-child td { border-bottom: none; }
+    .tok-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:8px; }
+    @media (max-width:760px) { .tok-cards { grid-template-columns:1fr; } }
+    .tok-table { font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .tok-table :is(td,th):not(:first-child) { text-align:right; }
+    .tok-table small { display:block; margin-top:4px; color:var(--text-muted); font-size:12px; }
+    .tok-table tbody tr:hover { background:var(--bg); }
     .code-tag { font-family: Consolas, monospace; font-size: 12px; padding: 2px 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); white-space: nowrap; }
     .log-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
     .log-toolbar select, .log-toolbar input {
@@ -245,7 +251,7 @@
   </div>
 
   <!-- MODULE 2: TODAY TOKEN / RMB COST & API MANAGER -->
-  <div class="section-label">二、今日 Token 费用折合人民币 & API 余额管理</div>
+  <div class="section-label">二、Token 消耗与费用折算 & API 余额管理</div>
 
   <!-- Today / Month / Year Token & RMB Card -->
   <div class="card" style="margin-bottom:14px;">
@@ -255,25 +261,26 @@
           <span>Token 消耗与费用折算（今日 · 本月 · 本年）</span>
           <span id="progCardBadge" class="badge info" style="display:none;">-</span>
         </div>
-        <div style="font-size:12px;color:var(--text-muted);" id="tokSub">自动统计本机对话次数、实时处理进度与 Token 消耗，按参考单价折合人民币</div>
+        <div class="meta">纯本机日志只读统计、零联网不消耗额度；人民币为按参考单价估算值，非实际账单扣款。</div>
+        <div class="meta" id="tokSub">正在读取本地用量…</div>
       </div>
       <button class="btn" onclick="toggleTokForm()">单价/汇率设置</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:8px;">
+    <div class="tok-cards">
       <div style="padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">今日消耗</div>
         <div style="font-size:22px;font-weight:700;color:var(--ok);" id="tokTodayCny">约 ¥0.00</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokTodayMeta">0 次对话 · 0 Tokens</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokTodayMeta">0 次调用 · 0 Tokens</div>
       </div>
       <div style="padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">本月累计</div>
         <div style="font-size:22px;font-weight:700;color:var(--accent);" id="tokMonthCny">约 ¥0.00</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokMonthMeta">0 次对话 · 0 Tokens</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokMonthMeta">0 次调用 · 0 Tokens</div>
       </div>
       <div style="padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">本年累计</div>
         <div style="font-size:22px;font-weight:700;color:var(--purp);" id="tokYearCny">约 ¥0.00</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokYearMeta">0 次对话 · 0 Tokens</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px;" id="tokYearMeta">0 次调用 · 0 Tokens</div>
       </div>
     </div>
     <div class="meta" style="margin-top:6px;" id="tokDetail">
@@ -281,6 +288,13 @@
       <span>历史总计: -</span>
     </div>
 
+    <div class="table-wrap">
+      <table class="tok-table" aria-label="各智能体 Token、调用次数与参考费用">
+        <thead><tr><th>本地智能体</th><th>今日</th><th>本月</th><th>本年</th></tr></thead>
+        <tbody id="tokRows"></tbody>
+      </table>
+    </div>
+    <div class="meta">输入已含缓存，合计为输入加输出。仅统计可读日志，跳过 DSH 等 zstd 压缩记录。</div>
     <div id="tokForm" class="api-form">
       <div class="form-grid">
         <div class="field"><label>输入价 ($/百万Token)</label><input id="fInR" type="number" step="0.1" value="2.0" /></div>
@@ -581,20 +595,40 @@
     try {
       const res = await fetch('/api/tokens');
       const s = await res.json();
-      if (!s || s.todayUserMsgs === undefined) return;
+      if (!s || !Array.isArray(s.agents)) return;
       latestTok = s;
-      document.getElementById('tokTodayCny').textContent = `${fmtTok(s.todayTotalTok)}（约 ¥${Number(s.todayCny || 0).toFixed(2)}）`;
-      document.getElementById('tokTodayMeta').textContent = `今日对话 ${s.todayUserMsgs} 次 · 消耗 ${Number(s.todayTotalTok || 0).toLocaleString()} Tokens`;
-      document.getElementById('tokMonthCny').textContent = `${fmtTok(s.monthTotalTok)}（约 ¥${Number(s.monthCny || 0).toFixed(2)}）`;
-      document.getElementById('tokMonthMeta').textContent = `本月对话 ${s.monthUserMsgs || 0} 次 · 消耗 ${Number(s.monthTotalTok || 0).toLocaleString()} Tokens`;
-      document.getElementById('tokYearCny').textContent = `${fmtTok(s.yearTotalTok)}（约 ¥${Number(s.yearCny || 0).toFixed(2)}）`;
-      document.getElementById('tokYearMeta').textContent = `本年对话 ${s.yearUserMsgs || 0} 次 · 消耗 ${Number(s.yearTotalTok || 0).toLocaleString()} Tokens`;
+      const periods = ['today','month','year'];
+      const count = n => Number(n).toLocaleString('zh-CN');
+      const money = n => '¥' + Number(n).toFixed(2);
+      for (const p of periods) {
+        const id = 'tok' + p[0].toUpperCase() + p.slice(1);
+        document.getElementById(id+'Cny').textContent = `${fmtTok(s[p+'TotalTok'])}（约 ${money(s[p+'Cny'])}）`;
+        document.getElementById(id+'Meta').textContent = `${count(s[p+'Calls'])} 次调用 · ${count(s[p+'TotalTok'])} Tokens`;
+      }
+      const rows = document.createDocumentFragment();
+      for (const agent of s.agents) {
+        const row = document.createElement('tr');
+        const label = document.createElement('th');
+        label.scope = 'row';
+        label.textContent = agent.name;
+        row.append(label);
+        for (const p of periods) {
+          const cell = row.insertCell();
+          if (!agent.available) { cell.textContent = '无可用记录'; continue; }
+          cell.textContent = count(agent[p+'TotalTok']) + ' Tokens';
+          const sub = document.createElement('small');
+          sub.textContent = `${count(agent[p+'Calls'])} 次调用 · 约 ${money(agent[p+'Cny'])}`;
+          cell.append(sub);
+        }
+        rows.append(row);
+      }
+      document.getElementById('tokRows').replaceChildren(rows);
       document.getElementById('tokSub').textContent =
-        s.available ? `今日活跃会话 ${s.todayConvs} 个 · 调用 ${s.todayCalls} 次 · 更新 ${s.updatedAt}` : '未检测到本地对话日志目录';
+        s.available ? `今日活跃会话 ${s.todayConvs} 个 · 调用 ${s.todayCalls} 次 · 更新 ${s.updatedAt}` : '未检测到可用的本地用量记录';
       document.getElementById('tokDetail').innerHTML =
         `<span>今日明细：输入 ${fmtTok(s.todayInTok)} / 缓存 ${fmtTok(s.todayCacheTok)} / 输出 ${fmtTok(s.todayOutTok)}</span>` +
-        `<span>历史总计：${s.totalUserMsgs} 次对话 · ${fmtTok(s.totalTok)} Tokens（约 ¥${Number(s.totalCny || 0).toFixed(2)}）</span>`;
-    } catch {}
+        `<span>历史总计：${s.totalCalls} 次调用 · ${fmtTok(s.totalTok)} Tokens（约 ${money(s.totalCny)}）</span>`;
+    } catch { document.getElementById('tokSub').textContent = '用量更新失败，稍后自动重试'; }
   }
 
   function toggleTokForm() {
