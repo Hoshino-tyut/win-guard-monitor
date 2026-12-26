@@ -733,331 +733,282 @@ $httpPs = [powershell]::Create()
 }).AddArgument($shared).AddArgument($webPort).AddArgument($DashboardPath).AddArgument($dustScript)
 $httpHandle = $httpPs.BeginInvoke()
 
-# ===== Floating Desktop Widget + 8s Smooth-Fade Android Bugdroid Peek =====
-$baseWidgetOpacity = if ($cfg.widget -and $cfg.widget.opacity -gt 0.3) { [double]$cfg.widget.opacity } else { 0.92 }
-$widgetPos = @{ x = -1; y = -1; topMost = $(if ($cfg.widget -and $null -ne $cfg.widget.topMost) { [bool]$cfg.widget.topMost } else { $true }) }
+# ===== Desktop network widget (Windows PowerShell 5.1 / .NET Framework) =====
+Add-Type -ReferencedAssemblies System.Drawing,System.Windows.Forms -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using System.Diagnostics;
+
+public sealed class NetworkCard : Form {
+    [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32")] static extern bool SetProcessDPIAware();
+    [DllImport("user32")] static extern IntPtr MonitorFromPoint(Point p, uint flags);
+    [DllImport("shcore")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    [DllImport("gdi32")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("user32", SetLastError=true)]
+    static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dst, ref Point pos, ref Size size,
+        IntPtr src, ref Point origin, int key, ref int blend, int flags);
+
+    public static void EnableDpi() {
+        IntPtr v2 = new IntPtr(-4);
+        try {
+            // PowerShell hosts may have already set process awareness.
+            if (SetProcessDpiAwarenessContext(v2) || SetThreadDpiAwarenessContext(v2) != IntPtr.Zero) return;
+        } catch (EntryPointNotFoundException) {}
+        SetProcessDPIAware();
+    }
+
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x80000 | 0x80; // WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        int round = 2; // DWMWCP_ROUND. Per-pixel alpha also rounds unsupported layered windows.
+        DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+    }
+
+    readonly Timer timer = new Timer();
+    readonly Stopwatch clock = Stopwatch.StartNew();
+    long leftAt, lastFrame;
+    bool inside, pressed, dragged;
+    Point down, start;
+    float scale, progress = 1;
+    public bool AutoFold = true;
+    public int Tint = 235;
+    public string Latency = "…", Jitter = "", Route = "";
+    public Color Signal = Color.Silver;
+    public Point CardLocation { get; private set; }
+    public event EventHandler Dropped;
+    public event EventHandler OpenDashboard;
+
+    public NetworkCard() {
+        FormBorderStyle = FormBorderStyle.None;
+        AutoScaleMode = AutoScaleMode.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        Text = "Google 网络监控";
+        Cursor = Cursors.Hand;
+        timer.Tick += delegate { Frame(); };
+    }
+
+    int Px(float n) { return (int)Math.Round(n * scale); }
+
+    // Store the expanded origin. Both sizes share the same bottom right corner.
+    public void Place(Point p, bool restore) {
+        Screen screen = Screen.FromPoint(pressed ? MousePosition : p);
+        if (!restore || (!pressed && !screen.Bounds.Contains(p))) screen = Screen.PrimaryScreen;
+        Rectangle area = screen.WorkingArea;
+        uint x,y;
+        scale = GetDpiForMonitor(MonitorFromPoint(area.Location, 2), 0, out x, out y) == 0 ? x/96f : 1;
+        int right = area.Right - Px(240), bottom = area.Bottom - Px(68);
+        if (!restore || (!pressed && !area.Contains(p))) p = new Point(right-Px(16), bottom-Px(16));
+        CardLocation = new Point(Math.Max(area.Left, Math.Min(p.X,right)), Math.Max(area.Top, Math.Min(p.Y,bottom)));
+    }
+
+    protected override void WndProc(ref Message m) {
+        // Re-evaluate the work area on monitor, taskbar or scale changes.
+        if (m.Msg == 0x02E0 || m.Msg == 0x007E || m.Msg == 0x001A) {
+            Place(CardLocation,true);
+            if (m.Msg == 0x02E0) return; // WM_DPICHANGED: next frame applies the new scale.
+        }
+        base.WndProc(ref m);
+    }
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);
+        if (!Visible) { timer.Stop(); return; }
+        inside = pressed = false;
+        progress = 1;
+        leftAt = lastFrame = clock.ElapsedMilliseconds;
+        Frame();
+        timer.Start();
+    }
+    protected override void Dispose(bool disposing) {
+        if (disposing) timer.Dispose();
+        base.Dispose(disposing);
+    }
+    protected override void OnMouseEnter(EventArgs e) {
+        base.OnMouseEnter(e);
+        inside = true;
+        timer.Interval = 15;
+    }
+    protected override void OnMouseLeave(EventArgs e) {
+        base.OnMouseLeave(e);
+        inside = false;
+        leftAt = clock.ElapsedMilliseconds;
+    }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        pressed = Capture = true;
+        dragged = false;
+        down = MousePosition;
+        start = CardLocation;
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        if (!pressed) return;
+        Point p = MousePosition;
+        int dx = p.X-down.X, dy = p.Y-down.Y;
+        if (!dragged && Math.Abs(dx)+Math.Abs(dy) < Px(4)) return;
+        dragged = true;
+        Place(new Point(start.X+dx,start.Y+dy), true);
+        Frame();
+    }
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        if (!pressed || e.Button != MouseButtons.Left) return;
+        pressed = Capture = false;
+        leftAt = clock.ElapsedMilliseconds;
+        if (dragged) { if (Dropped != null) Dropped(this,EventArgs.Empty); }
+        else if (OpenDashboard != null) OpenDashboard(this,EventArgs.Empty);
+    }
+
+    void Frame() {
+        long now = clock.ElapsedMilliseconds;
+        if (pressed && !Capture) pressed = false;
+        bool expand = inside || !AutoFold || now-leftAt < 8000;
+        float delta = Math.Min(50, now-lastFrame)/220f;
+        lastFrame = now;
+        if (!pressed) progress = Math.Max(0,Math.Min(1,progress+(expand ? delta : -delta)));
+        timer.Interval = progress > 0 && progress < 1 ? 15 : 80;
+        float t = progress*progress*(3-2*progress);
+        using (Bitmap b = Render(scale,t,now)) {
+            Point pos = new Point(CardLocation.X+Px(240)-b.Width,CardLocation.Y+Px(68)-b.Height);
+            Size size = b.Size;
+            Point origin = Point.Empty;
+            int blend = 0x01FF0000; // AC_SRC_OVER, constant alpha 255, AC_SRC_ALPHA
+            IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
+            IntPtr hb = b.GetHbitmap(Color.FromArgb(0));
+            IntPtr old = SelectObject(dc,hb);
+            try {
+                if (!UpdateLayeredWindow(Handle,IntPtr.Zero,ref pos,ref size,dc,ref origin,0,ref blend,2))
+                    throw new System.ComponentModel.Win32Exception();
+            } finally {
+                SelectObject(dc,old);
+                DeleteObject(hb);
+                DeleteDC(dc);
+            }
+        }
+    }
+
+    static GraphicsPath Rounded(float x,float y,float w,float h,float r) {
+        GraphicsPath p = new GraphicsPath();
+        float d = Math.Min(2*r,h);
+        p.AddArc(x,y,d,d,180,90);
+        p.AddArc(x+w-d,y,d,d,270,90);
+        p.AddArc(x+w-d,y+h-d,d,d,0,90);
+        p.AddArc(x,y+h-d,d,d,90,90);
+        p.CloseFigure();
+        return p;
+    }
+    static void Label(Graphics g,string s,float x,float y,float width,float size,Color color,bool bold) {
+        using (Font f = new Font(bold ? "Segoe UI" : "Microsoft YaHei UI",size,
+                bold ? FontStyle.Bold : FontStyle.Regular,GraphicsUnit.Pixel))
+        using (Brush b = new SolidBrush(color))
+        using (StringFormat fmt = new StringFormat(StringFormat.GenericTypographic)) {
+            fmt.FormatFlags |= StringFormatFlags.NoWrap;
+            fmt.Trimming = StringTrimming.EllipsisCharacter;
+            fmt.LineAlignment = StringAlignment.Center;
+            g.DrawString(s,f,b,new RectangleF(x,y-12,width,24),fmt);
+        }
+    }
+    public Bitmap Render(float dpiScale,float t,long ms) {
+        Bitmap b = new Bitmap((int)Math.Round((96+144*t)*dpiScale),(int)Math.Round((32+36*t)*dpiScale),PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(b)) {
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.AssumeLinear;
+            // Grayscale coverage preserves alpha on any wallpaper without RGB fringes.
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.ScaleTransform(dpiScale,dpiScale);
+            float w = b.Width/dpiScale, h = b.Height/dpiScale, px = 1/dpiScale;
+            using (GraphicsPath shape = Rounded(px/2,px/2,w-px,h-px,16-3*t))
+            using (Brush glass = new LinearGradientBrush(new RectangleF(0,0,w,h),
+                Color.FromArgb(Tint,40,46,58),Color.FromArgb(Tint,19,23,32),70f))
+            using (Pen rim = new Pen(Color.FromArgb(65,235,245,255),px)) {
+                g.FillPath(glass,shape);
+                g.DrawPath(rim,shape);
+            }
+            float x = 15+4*t, y = 16+6*t;
+            float pulse = (float)(0.5+0.5*Math.Sin(ms*Math.PI/1500));
+            float radius = 6+2*pulse;
+            using (Brush halo = new SolidBrush(Color.FromArgb(22+(int)(26*pulse),Signal)))
+            using (Brush dot = new SolidBrush(Signal)) {
+                g.FillEllipse(halo,x-radius,y-radius,2*radius,2*radius);
+                g.FillEllipse(dot,x-3.6f,y-3.6f,7.2f,7.2f);
+            }
+            Label(g,Latency,x+12,y,w-x-16,Latency.Length>=8 ? 12+3*t : Latency.Length>=7 ? 14+3*t : 16+3*t,Color.White,true);
+            if (t>0.65f) {
+                int a = (int)(255*Math.Min(1,(t-0.65f)/0.35f));
+                Color muted = Color.FromArgb(a,193,204,220);
+                Label(g,Route,31,h-19,w-42,12,muted,false);
+                if (w>210) {
+                    Label(g,Jitter,113,y,w-157,13,muted,false);
+                    float cx = w-23;
+                    using (GraphicsPath button = Rounded(cx-12,y-12,24,24,7))
+                    using (Brush fill = new SolidBrush(Color.FromArgb(a/11,Color.White)))
+                    using (Pen arrow = new Pen(Color.FromArgb(a,225,235,248),1.6f)) {
+                        g.FillPath(fill,button);
+                        arrow.StartCap = arrow.EndCap = LineCap.Round;
+                        g.DrawLine(arrow,cx-4,y+4,cx+4,y-4);
+                        g.DrawLine(arrow,cx-3,y-4,cx+4,y-4);
+                        g.DrawLine(arrow,cx+4,y-4,cx+4,y+3);
+                    }
+                }
+            }
+        }
+        return b;
+    }
+}
+"@
+[NetworkCard]::EnableDpi()
+
+function Get-WidgetRoute($ipInfo, $proxy) {
+    $mode = if ($proxy) { '代理' } else { '直连' }
+    if (!$ipInfo.ok) { return $mode }
+    $place = @($ipInfo.city, $ipInfo.region, $ipInfo.country) | Where-Object { $_ } | Select-Object -First 1
+    if ($place.Length -gt 12) { $place = $place.Substring(0,11) + '…' }
+    $kind = if ($null -eq $ipInfo.isNative) { $mode } elseif ($ipInfo.isNative) { '原生' } else { '广播' }
+    $score = if ($null -ne $ipInfo.riskScore -and $ipInfo.riskScore -ge 0) { "$($ipInfo.riskScore)分" }
+    return (@($place,$kind,$score) | Where-Object { $_ }) -join ' · '
+}
+
+$form = New-Object NetworkCard
+$form.TopMost = $cfg.widget.topMost -ne $false
+if ($cfg.widget.opacity -gt 0.3 -and $cfg.widget.opacity -le 1) { $form.Tint = [int](255 * $cfg.widget.opacity) }
+$form.Route = Get-WidgetRoute $null $shared.ProxyUri
+$form.Place([Drawing.Point]::Empty, $false)
 if (Test-Path $WidgetPosPath) {
     try {
         $wp = Get-Content -Path $WidgetPosPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -ne $wp.x) { $widgetPos.x = [int]$wp.x }
-        if ($null -ne $wp.y) { $widgetPos.y = [int]$wp.y }
-        if ($null -ne $wp.topMost) { $widgetPos.topMost = [bool]$wp.topMost }
+        if ($null -ne $wp.x -and $null -ne $wp.y) { $form.Place([Drawing.Point]::new($wp.x,$wp.y), $true) }
+        if ($null -ne $wp.topMost) { $form.TopMost = [bool]$wp.topMost }
     } catch {}
 }
-
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "Net & API Monitor Widget"
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$form.ShowInTaskbar = $false
-$form.TopMost = $widgetPos.topMost
-$form.Size = New-Object System.Drawing.Size(304, 256)
-$form.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
-$form.Opacity = $baseWidgetOpacity
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-
-$screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-if ($widgetPos.x -ge 0 -and $widgetPos.y -ge 0 -and $widgetPos.x -lt ($screen.Width - 60) -and $widgetPos.y -lt ($screen.Height - 60)) {
-    $form.Location = New-Object System.Drawing.Point($widgetPos.x, $widgetPos.y)
-} else {
-    $form.Location = New-Object System.Drawing.Point(($screen.Right - $form.Width - 18), ($screen.Bottom - $form.Height - 18))
-}
-
-$form.Add_Paint({
-    param($s, $e)
-    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(51, 65, 85), 1)
-    $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
-    $pen.Dispose()
-})
-
-$fontTitle = New-Object System.Drawing.Font("Microsoft YaHei UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$fontMain  = New-Object System.Drawing.Font("Microsoft YaHei UI", 8.5, [System.Drawing.FontStyle]::Regular)
-$fontBold  = New-Object System.Drawing.Font("Microsoft YaHei UI", 8.5, [System.Drawing.FontStyle]::Bold)
-$fontMono  = New-Object System.Drawing.Font("Consolas", 8.5, [System.Drawing.FontStyle]::Regular)
-$clrText   = [System.Drawing.Color]::FromArgb(241, 245, 249)
-$clrMuted  = [System.Drawing.Color]::FromArgb(148, 163, 184)
-$clrOk     = [System.Drawing.Color]::FromArgb(34, 197, 94)
-$clrWarn   = [System.Drawing.Color]::FromArgb(245, 158, 11)
-$clrErr    = [System.Drawing.Color]::FromArgb(239, 68, 68)
-$clrAccent = [System.Drawing.Color]::FromArgb(56, 189, 248)
-$clrPurp   = [System.Drawing.Color]::FromArgb(167, 139, 250)
-
-function New-WLabel($x, $y, $w, $h, $txt, $font, $color) {
-    $l = New-Object System.Windows.Forms.Label
-    $l.Location = New-Object System.Drawing.Point($x, $y)
-    $l.Size = New-Object System.Drawing.Size($w, $h)
-    $l.Text = $txt; $l.Font = $font; $l.ForeColor = $color
-    $l.BackColor = [System.Drawing.Color]::Transparent
-    return $l
-}
-function New-WBtn($x, $y, $w, $h, $txt) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point($x, $y)
-    $b.Size = New-Object System.Drawing.Size($w, $h)
-    $b.Text = $txt
-    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $b.FlatAppearance.BorderSize = 0
-    $b.BackColor = [System.Drawing.Color]::FromArgb(30, 41, 59)
-    $b.ForeColor = $clrText
-    $b.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 8)
-    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
-    return $b
-}
-
-$wDot    = New-WLabel 12 10 16 20 "●" $fontTitle $clrOk
-$wTitle  = New-WLabel 28 11 150 20 "网络与 API 监控" $fontTitle $clrText
-$btnPin  = New-WBtn 190 8 34 22 $(if ($widgetPos.topMost) { "顶✓" } else { "顶" })
-$btnWeb  = New-WBtn 228 8 42 22 "面板"
-$btnMin  = New-WBtn 274 8 20 22 "×"
-
-$wIp     = New-WLabel 12 36 280 18 "出口 IP: 检测中..." $fontMain $clrAccent
-$wLoc    = New-WLabel 12 56 280 18 "地区: 检测中..." $fontMain $clrMuted
-$wPurity = New-WLabel 12 76 280 18 "纯净度: 检测中..." $fontBold $clrOk
-
-$div1 = New-Object System.Windows.Forms.Panel
-$div1.Location = New-Object System.Drawing.Point(12, 100)
-$div1.Size = New-Object System.Drawing.Size(280, 1)
-$div1.BackColor = [System.Drawing.Color]::FromArgb(30, 41, 59)
-
-$wGoogle = New-WLabel 12 108 280 18 "Google: 检测中..." $fontMono $clrText
-$wJitter = New-WLabel 12 128 280 18 "波动: ±0ms   均值: -ms   稳: -%" $fontMain $clrMuted
-
-$div2 = New-Object System.Windows.Forms.Panel
-$div2.Location = New-Object System.Drawing.Point(12, 152)
-$div2.Size = New-Object System.Drawing.Size(280, 1)
-$div2.BackColor = [System.Drawing.Color]::FromArgb(30, 41, 59)
-
-$wApi  = New-WLabel 12 160 280 20 "API: 点击「面板」添加 Key" $fontMain $clrPurp
-$wTok  = New-WLabel 12 184 280 18 "日: - (¥0) | 月: - (¥0)" $fontBold $clrOk
-$wTok2 = New-WLabel 12 204 280 18 "年: - (¥0) | 对话: 0/0次" $fontMain $clrMuted
-$wProg = New-WLabel 12 226 280 20 "处理进度: 检测中..." $fontBold $clrAccent
-
-$form.Controls.AddRange(@($wDot, $wTitle, $btnPin, $btnWeb, $btnMin, $wIp, $wLoc, $wPurity, $div1, $wGoogle, $wJitter, $div2, $wApi, $wTok, $wTok2, $wProg))
-
-$dragState = @{ dragging = $false; offsetX = 0; offsetY = 0 }
 $saveWidgetPos = {
-    try { @{ x = $form.Location.X; y = $form.Location.Y; topMost = $form.TopMost } | ConvertTo-Json -Compress | Set-Content -Path $WidgetPosPath -Encoding UTF8 } catch {}
-}
-$onMouseDown = {
-    param($s, $e)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-        $dragState.dragging = $true
-        $pt = [System.Windows.Forms.Control]::MousePosition
-        $dragState.offsetX = $pt.X - $form.Location.X
-        $dragState.offsetY = $pt.Y - $form.Location.Y
-    }
-}
-$onMouseMove = {
-    if ($dragState.dragging) {
-        $pt = [System.Windows.Forms.Control]::MousePosition
-        $form.Location = New-Object System.Drawing.Point(($pt.X - $dragState.offsetX), ($pt.Y - $dragState.offsetY))
-    }
-}
-$onMouseUp = {
-    if ($dragState.dragging) { $dragState.dragging = $false; & $saveWidgetPos }
-}
-foreach ($ctrl in @($form, $wDot, $wTitle, $wIp, $wLoc, $wPurity, $wGoogle, $wJitter, $wApi, $wTok, $wTok2, $wProg)) {
-    $ctrl.Add_MouseDown($onMouseDown); $ctrl.Add_MouseMove($onMouseMove); $ctrl.Add_MouseUp($onMouseUp)
-}
-
-# Android Bugdroid Sideways-Peeking Form (pure white eyes, belly-only pill badge, smooth fade & slide)
-$peekForm = New-Object System.Windows.Forms.Form
-$peekForm.Text = "Android Peek"
-$peekForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$peekForm.ShowInTaskbar = $false
-$peekForm.TopMost = $widgetPos.topMost
-$peekForm.Size = New-Object System.Drawing.Size(112, 118)
-$peekKeyColor = [System.Drawing.Color]::FromArgb(1, 2, 3)
-$peekForm.BackColor = $peekKeyColor
-$peekForm.TransparencyKey = $peekKeyColor
-$peekForm.Opacity = 0.0
-$peekForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-$peekForm.Cursor = [System.Windows.Forms.Cursors]::Hand
-
-# Enable WinForms DoubleBuffered on both forms to eliminate repaint flicker
-$dbProp = [System.Windows.Forms.Control].GetProperty("DoubleBuffered", [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic)
-if ($dbProp) {
-    $dbProp.SetValue($form, $true, $null)
-    $dbProp.SetValue($peekForm, $true, $null)
-}
-
-$peekState = @{
-    Enabled       = $true
-    IsPeeking     = $false
-    Side          = "right"
-    IdleSec       = 0
-    StatusClr     = [System.Drawing.Color]::FromArgb(61, 220, 132)
-    BadgeTxt      = "..."
-    ProgAvailable = $false
-    ProgState     = "done"
-    ProgCount     = 0
-    ProgDotTick   = 0
-    LastRenderSig = ""
-    AnimMode      = "none"
-    AnimStep      = 0
-    AnimTotal     = 12
-    TargetX       = 0
-    HiddenX       = 0
-    PeekY         = 0
-}
-
-$peekForm.Add_Paint({
-    param($s, $e)
-    $bmp = New-Object System.Drawing.Bitmap($s.Width, $s.Height)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
-        $g.Clear($peekKeyColor)
-
-        $bodyBrush  = New-Object System.Drawing.SolidBrush($peekState.StatusClr)
-        $eyeBrush   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
-        $antPen     = New-Object System.Drawing.Pen($peekState.StatusClr, 4)
-        $antPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-        $antPen.EndCap   = [System.Drawing.Drawing2D.LineCap]::Round
-
-        $saved = $g.Save()
-        if ($peekState.Side -eq "right") {
-            $g.TranslateTransform(76, 48); $g.RotateTransform(-74)
-        } else {
-            $g.TranslateTransform(36, 48); $g.RotateTransform(74)
-        }
-
-        $g.DrawLine($antPen, -14, -36, -23, -52)
-        $g.DrawLine($antPen,  14, -36,  23, -52)
-        $g.FillPie($bodyBrush, -28, -42, 56, 54, 180, 180)
-        $g.FillEllipse($eyeBrush, -15, -31, 8, 8)
-        $g.FillEllipse($eyeBrush,   7, -31, 8, 8)
-        $g.FillRectangle($bodyBrush, -28, -11, 56, 46)
-        $g.FillEllipse($bodyBrush, -39, -11, 10, 10); $g.FillRectangle($bodyBrush, -39, -6, 10, 22); $g.FillEllipse($bodyBrush, -39, 11, 10, 10)
-        $g.FillEllipse($bodyBrush,  29, -11, 10, 10); $g.FillRectangle($bodyBrush,  29, -6, 10, 22); $g.FillEllipse($bodyBrush,  29, 11, 10, 10)
-        $g.Restore($saved)
-
-        $pillW = 44; $pillH = 18
-        $pillX = if ($peekState.Side -eq "right") { 67 } else { 1 }
-        $pillY = 41
-        $pillBg   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(15, 23, 42))
-        $pillPen  = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(241, 245, 249), 1)
-        $txtBrush = New-Object System.Drawing.SolidBrush($peekState.StatusClr)
-        $g.FillRectangle($pillBg, ($pillX + 4), $pillY, ($pillW - 8), $pillH)
-        $g.FillEllipse($pillBg, $pillX, $pillY, 10, $pillH)
-        $g.FillEllipse($pillBg, ($pillX + $pillW - 10), $pillY, 10, $pillH)
-        $g.DrawRectangle($pillPen, ($pillX + 1), ($pillY + 1), ($pillW - 2), ($pillH - 2))
-
-        $fnt = New-Object System.Drawing.Font("Consolas", 7.5, [System.Drawing.FontStyle]::Bold)
-        $sf = New-Object System.Drawing.StringFormat
-        $sf.Alignment = [System.Drawing.StringAlignment]::Center
-        $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-        $g.DrawString($peekState.BadgeTxt, $fnt, $txtBrush, (New-Object System.Drawing.RectangleF($pillX, $pillY, $pillW, $pillH)), $sf)
-
-        if ($peekState.ProgAvailable) {
-            $pW = 82; $pH = 19
-            $pX = if ($peekState.Side -eq "right") { $s.Width - $pW - 2 } else { 2 }
-            $pY = 95
-            $isRun = ($peekState.ProgState -eq "running")
-            $pClr = if ($isRun) { [System.Drawing.Color]::FromArgb(56, 189, 248) } else { [System.Drawing.Color]::FromArgb(34, 197, 94) }
-            $dots = "." * (($peekState.ProgDotTick % 3) + 1)
-            $pTxt = if ($isRun) { "● $($peekState.ProgCount)个进行中$dots" } else { "✓ 全部完成" }
-            $pPen = New-Object System.Drawing.Pen($pClr, 1.2)
-            $pTxtBrush = New-Object System.Drawing.SolidBrush($pClr)
-            $pFnt = New-Object System.Drawing.Font("Microsoft YaHei UI", 7.5, [System.Drawing.FontStyle]::Bold)
-            $g.FillRectangle($pillBg, ($pX + 4), $pY, ($pW - 8), $pH)
-            $g.FillEllipse($pillBg, $pX, $pY, 10, $pH)
-            $g.FillEllipse($pillBg, ($pX + $pW - 10), $pY, 10, $pH)
-            $g.DrawRectangle($pPen, ($pX + 1), ($pY + 1), ($pW - 2), ($pH - 2))
-            $g.DrawString($pTxt, $pFnt, $pTxtBrush, (New-Object System.Drawing.RectangleF($pX, $pY, $pW, $pH)), $sf)
-            $pPen.Dispose(); $pTxtBrush.Dispose(); $pFnt.Dispose()
-        }
-
-        $sf.Dispose(); $fnt.Dispose(); $pillBg.Dispose(); $pillPen.Dispose(); $txtBrush.Dispose()
-        $bodyBrush.Dispose(); $eyeBrush.Dispose(); $antPen.Dispose()
-        $e.Graphics.DrawImageUnscaled($bmp, 0, 0)
-    } finally {
-        $g.Dispose()
-        $bmp.Dispose()
-    }
-})
-
-$requestPeekRedraw = {
-    if (-not $peekState.IsPeeking) { return }
-    $dotKey = if ($peekState.ProgState -eq "running") { ($peekState.ProgDotTick % 3) } else { 0 }
-    $sig = "$($peekState.Side)|$($peekState.StatusClr.ToArgb())|$($peekState.BadgeTxt)|$($peekState.ProgAvailable)|$($peekState.ProgState)|$($peekState.ProgCount)|$dotKey"
-    if ($sig -ne $peekState.LastRenderSig) {
-        $peekState.LastRenderSig = $sig
-        $peekForm.Invalidate($false)
-    }
+        @{ x = $form.CardLocation.X; y = $form.CardLocation.Y; topMost = $form.TopMost } |
+            ConvertTo-Json -Compress | Set-Content -Path $WidgetPosPath -Encoding UTF8
+    } catch {}
 }
-
-$animTimer = New-Object System.Windows.Forms.Timer
-$animTimer.Interval = 18
-$animTimer.Add_Tick({
-    if ($peekState.AnimMode -eq "none") { $animTimer.Stop(); return }
-    $peekState.AnimStep++
-    $t = [Math]::Min(1.0, $peekState.AnimStep / [double]$peekState.AnimTotal)
-    $ease = 1.0 - [Math]::Pow((1.0 - $t), 3)
-    switch ($peekState.AnimMode) {
-        "toPeek_fadeOut" {
-            $form.Opacity = [Math]::Max(0.0, $baseWidgetOpacity * (1.0 - $t))
-            if ($t -ge 1.0) {
-                $form.Hide(); $form.Opacity = $baseWidgetOpacity
-                $peekForm.Location = New-Object System.Drawing.Point($peekState.HiddenX, $peekState.PeekY)
-                $peekForm.Opacity = 0.0; $peekForm.TopMost = $form.TopMost
-                $peekForm.Show(); $peekForm.Invalidate()
-                $peekState.AnimMode = "toPeek_slideIn"; $peekState.AnimStep = 0
-            }
-        }
-        "toPeek_slideIn" {
-            $cx = [int][Math]::Round($peekState.HiddenX + ($peekState.TargetX - $peekState.HiddenX) * $ease)
-            $peekForm.Location = New-Object System.Drawing.Point($cx, $peekState.PeekY)
-            $peekForm.Opacity = [Math]::Min(0.98, 0.98 * $ease)
-            if ($t -ge 1.0) { $peekState.AnimMode = "none"; $animTimer.Stop() }
-        }
-        "toCard_slideOut" {
-            $cx = [int][Math]::Round($peekState.TargetX + ($peekState.HiddenX - $peekState.TargetX) * $ease)
-            $peekForm.Location = New-Object System.Drawing.Point($cx, $peekState.PeekY)
-            $peekForm.Opacity = [Math]::Max(0.0, 0.98 * (1.0 - $t))
-            if ($t -ge 1.0) {
-                $peekForm.Hide(); $form.Opacity = 0.0; $form.Show(); $form.BringToFront()
-                $peekState.AnimMode = "toCard_fadeIn"; $peekState.AnimStep = 0
-            }
-        }
-        "toCard_fadeIn" {
-            $form.Opacity = [Math]::Min($baseWidgetOpacity, $baseWidgetOpacity * $ease)
-            if ($t -ge 1.0) { $form.Opacity = $baseWidgetOpacity; $peekState.AnimMode = "none"; $animTimer.Stop() }
-        }
-    }
-})
-
-$enterPeekMode = {
-    if ($peekState.IsPeeking -or $peekState.AnimMode -ne "none" -or -not $form.Visible -or $dragState.dragging) { return }
-    $wa = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-    $centerX = $form.Location.X + ($form.Width / 2)
-    $peekState.Side = if ($centerX -lt ($wa.Left + $wa.Width / 2)) { "left" } else { "right" }
-    $peekState.TargetX = if ($peekState.Side -eq "right") { $wa.Right - $peekForm.Width } else { $wa.Left }
-    $peekState.HiddenX = if ($peekState.Side -eq "right") { $wa.Right + 6 } else { $wa.Left - $peekForm.Width - 6 }
-    $peekState.PeekY = [Math]::Max($wa.Top + 10, [Math]::Min($wa.Bottom - $peekForm.Height - 10, $form.Location.Y + 40))
-    $peekState.IsPeeking = $true; $peekState.AnimMode = "toPeek_fadeOut"; $peekState.AnimStep = 0
-    $animTimer.Start()
-}
-$exitPeekMode = {
-    if (-not $peekState.IsPeeking -or $peekState.AnimMode -eq "toCard_slideOut" -or $peekState.AnimMode -eq "toCard_fadeIn") { return }
-    $peekState.IsPeeking = $false; $peekState.IdleSec = 0
-    $peekState.AnimMode = "toCard_slideOut"; $peekState.AnimStep = 0
-    $animTimer.Start()
-}
-
 $openWeb = { Start-Process "http://127.0.0.1:$webPort/" }
-$peekForm.Add_MouseEnter($exitPeekMode)
-$peekForm.Add_Click($exitPeekMode)
-$btnWeb.Add_Click($openWeb)
-$wApi.Add_DoubleClick($openWeb)
-$wTok.Add_DoubleClick($openWeb)
-$btnPin.Add_Click({
-    $form.TopMost = -not $form.TopMost; $peekForm.TopMost = $form.TopMost
-    $btnPin.Text = if ($form.TopMost) { "顶✓" } else { "顶" }
-    & $saveWidgetPos
-})
-$btnMin.Add_Click({ $peekState.IsPeeking = $false; $peekForm.Hide(); $form.Hide() })
-
-if (-not $cfg.widget -or $cfg.widget.enabled -ne $false) { $form.Show() }
+$form.Add_Dropped($saveWidgetPos)
+$form.Add_OpenDashboard($openWeb)
+if ($cfg.widget.enabled -ne $false) { $form.Show() }
 
 # Tray Icon
 $notifyIcon = New-Object System.Windows.Forms.NotifyIcon
@@ -1066,8 +1017,12 @@ $notifyIcon.Text = "网络与 API 监控: 运行中"
 $notifyIcon.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$itemToggleWidget = $menu.Items.Add("显示/隐藏 桌面提示板")
-$itemTogglePeek   = $menu.Items.Add("8秒贴边变安卓小人: 开")
+$itemToggleWidget = $menu.Items.Add("显示/隐藏网络挂件")
+$itemTogglePeek   = $menu.Items.Add("8秒自动收起为极简胶囊")
+$itemTogglePeek.CheckOnClick = $itemTogglePeek.Checked = $true
+$itemPin = $menu.Items.Add("网络挂件置顶")
+$itemPin.CheckOnClick = $true
+$itemPin.Checked = $form.TopMost
 $itemOpen         = $menu.Items.Add("打开监控面板 (http://127.0.0.1:$webPort)")
 $itemDustCapture  = $menu.Items.Add("拍一次电脑快照")
 $itemDustOpen     = $menu.Items.Add("打开变动对比页")
@@ -1078,14 +1033,10 @@ $itemExit = $menu.Items.Add("退出监控")
 $notifyIcon.ContextMenuStrip = $menu
 
 $itemToggleWidget.Add_Click({
-    if ($form.Visible -or $peekState.IsPeeking) { $peekState.IsPeeking = $false; $peekForm.Hide(); $form.Hide() }
-    else { $peekState.IdleSec = 0; $form.Show(); $form.BringToFront() }
+    if ($form.Visible) { $form.Hide() } else { $form.Show() }
 })
-$itemTogglePeek.Add_Click({
-    $peekState.Enabled = -not $peekState.Enabled
-    $itemTogglePeek.Text = if ($peekState.Enabled) { "8秒贴边变安卓小人: 开" } else { "8秒贴边变安卓小人: 关" }
-    if (-not $peekState.Enabled -and $peekState.IsPeeking) { & $exitPeekMode }
-})
+$itemTogglePeek.Add_Click({ $form.AutoFold = $itemTogglePeek.Checked })
+$itemPin.Add_Click({ $form.TopMost = $itemPin.Checked; & $saveWidgetPos })
 $itemOpen.Add_Click($openWeb)
 $itemDustOpen.Add_Click({ Start-Process "http://127.0.0.1:$webPort/#dust" })
 $itemDustCapture.Add_Click({
@@ -1095,9 +1046,7 @@ $itemDustCapture.Add_Click({
     $notifyIcon.ShowBalloonTip(3000,'Dust 电脑变动对比',$msg,[Windows.Forms.ToolTipIcon]::Info)
 })
 $notifyIcon.Add_DoubleClick({
-    if ($peekState.IsPeeking) { & $exitPeekMode }
-    elseif (-not $form.Visible) { $peekState.IdleSec = 0; $form.Show(); $form.BringToFront() }
-    else { & $openWeb }
+    if (!$form.Visible) { $form.Show() } else { & $openWeb }
 })
 $itemIp.Add_Click({ $shared.TriggerIpRefresh = $true })
 $itemCfg.Add_Click({ Start-Process notepad.exe $ConfigPath })
@@ -1117,14 +1066,14 @@ $st = @{
 
 $itemExit.Add_Click({
     $shared.Running = $false
-    $animTimer.Stop(); $gTimer.Stop(); $pollTimer.Stop()
-    $peekForm.Close(); $peekForm.Dispose(); $form.Close(); $form.Dispose()
+    $gTimer.Stop(); $pollTimer.Stop()
+    $form.Close(); $form.Dispose()
     $notifyIcon.Visible = $false; $notifyIcon.Dispose()
     try { (Invoke-WebRequest -Uri "http://127.0.0.1:$webPort/api/network" -TimeoutSec 1 -UseBasicParsing) | Out-Null } catch {}
     [System.Windows.Forms.Application]::Exit()
 })
 
-# 1-Second Google Ping + 8s Idle Check Timer
+# Google probe timer
 $gTimer = New-Object System.Windows.Forms.Timer
 $gTimer.Interval = if ($cfg.googleIntervalMs -ge 500) { [int]$cfg.googleIntervalMs } else { 1000 }
 $gTimer.Add_Tick({
@@ -1132,37 +1081,16 @@ $gTimer.Add_Tick({
     try {
         $pg = Get-LiveAgentProgress
         $shared.AgentProgressJson = ($pg | ConvertTo-Json -Compress)
-        $peekState.ProgAvailable = [bool]$pg.available
-        $peekState.ProgState = [string]$pg.state
-        $peekState.ProgCount = [int]$pg.runningCount
-        $peekState.ProgDotTick++
-        if ($pg.available) {
-            if ($pg.state -eq "running") {
-                $dots = "." * (($peekState.ProgDotTick % 3) + 1)
-                $wProg.Text = "处理进度: ● $($pg.runningCount)个任务进行中$dots ($($pg.updatedAt))"
-                $wProg.ForeColor = $clrAccent
-            } else {
-                $wProg.Text = "处理进度: ✓ 全部完成 ($($pg.updatedAt))"
-                $wProg.ForeColor = $clrOk
-            }
-        } else {
-            $wProg.Text = "处理进度: 未检测到本地会话"
-            $wProg.ForeColor = $clrMuted
-        }
-        & $requestPeekRedraw
     } catch {}
 
-    if ($peekState.Enabled -and $form.Visible -and -not $peekState.IsPeeking -and -not $dragState.dragging) {
-        $mp = [System.Windows.Forms.Control]::MousePosition
-        if ($form.Bounds.Contains($mp)) { $peekState.IdleSec = 0 }
-        else {
-            $peekState.IdleSec++
-            if ($peekState.IdleSec -ge 8) { & $enterPeekMode }
-        }
-    }
     if ($st.GBusy) { return }
     # Refresh system proxy dynamically so toggling System Proxy takes effect within 1 second
+    $previousProxy = $shared.ProxyUri
     $shared.ProxyUri = Resolve-ProxyUri $cfg
+    if ($previousProxy -ne $shared.ProxyUri) {
+        $form.Route = Get-WidgetRoute $null $shared.ProxyUri
+        $shared.TriggerIpRefresh = $true
+    }
     $st.GBusy = $true
     $ps = [powershell]::Create()
     [void]$ps.AddScript($googleProbeBlock).AddArgument($cfg.googleTestUrl).AddArgument($shared.ProxyUri).AddArgument($cfg.timeoutMs)
@@ -1224,16 +1152,12 @@ $pollTimer.Add_Tick({
                 $tip = if ($pt.ok) { "Google: $($pt.ms)ms | 波动 ±${jitter}ms | 稳 ${uptime}%" } else { "Google: 连接超时" }
                 $notifyIcon.Text = if ($tip.Length -gt 60) { $tip.Substring(0, 60) } else { $tip }
 
-                # Sync desktop widget & Android peeking badge
-                $highLat = ($pt.ok -and $cfg.highLatencyMs -gt 0 -and $pt.ms -ge [int]$cfg.highLatencyMs)
-                $wDot.ForeColor = if (-not $pt.ok) { $clrErr } elseif ($highLat) { $clrWarn } else { $clrOk }
-                $wGoogle.Text = if ($pt.ok) { "Google: $($pt.ms)ms  (min $minMs / max $maxMs)" } else { "Google: 连接超时!" }
-                $wGoogle.ForeColor = if (-not $pt.ok) { $clrErr } elseif ($highLat) { $clrWarn } else { $clrText }
-                $wJitter.Text = "波动: ±${jitter}ms  |  均值: ${avgMs}ms  |  稳: ${uptime}%"
-
-                $peekState.StatusClr = if (-not $pt.ok) { $clrErr } elseif ($highLat) { $clrWarn } else { [System.Drawing.Color]::FromArgb(61, 220, 132) }
-                $peekState.BadgeTxt = if (-not $pt.ok) { "离线" } else { "$($pt.ms)ms" }
-                & $requestPeekRedraw
+                $highLat = $cfg.highLatencyMs -gt 0 -and $pt.ms -ge [int]$cfg.highLatencyMs
+                $form.Signal = if (!$pt.ok) { [Drawing.Color]::FromArgb(255,99,110) }
+                    elseif ($highLat) { [Drawing.Color]::FromArgb(255,190,79) }
+                    else { [Drawing.Color]::FromArgb(72,225,166) }
+                $form.Latency = if ($pt.ok) { "$($pt.ms) ms" } else { "离线" }
+                $form.Jitter = if ($pt.ok) { "±$jitter ms" } else { "" }
 
                 # Disconnect / Recovery structured logging with Chinese error code explanations
                 if (-not $pt.ok) {
@@ -1273,6 +1197,7 @@ $pollTimer.Add_Tick({
     if (-not $st.IpBusy -and ($shared.TriggerIpRefresh -or (((Get-Date) - $st.LastIp).TotalMinutes -ge $ipInt))) {
         $shared.TriggerIpRefresh = $false
         $shared.ProxyUri = Resolve-ProxyUri $cfg
+        $st.IpProxy = $shared.ProxyUri
         $st.IpBusy = $true
         $ps = [powershell]::Create()
         [void]$ps.AddScript($ipPurityBlock).AddArgument($shared.ProxyUri)
@@ -1281,19 +1206,13 @@ $pollTimer.Add_Tick({
     if ($st.IpBusy -and $st.IpHandle -and $st.IpHandle.IsCompleted) {
         try {
             $out = $st.IpJob.EndInvoke($st.IpHandle)
-            if ($out -and $out.Count -gt 0) {
+            if ($out -and $out.Count -gt 0 -and $st.IpProxy -eq $shared.ProxyUri) {
                 $ipObj = $out[0]
                 $shared.IpPurityJson = ($ipObj | ConvertTo-Json -Depth 4 -Compress)
+                $form.Route = Get-WidgetRoute $ipObj $shared.ProxyUri
                 if ($ipObj.ok) {
-                    $wIp.Text = "IP: $($ipObj.ip)  ($($ipObj.ipType))"
-                    $locShort = if ($ipObj.fullLocation.Length -gt 24) { $ipObj.fullLocation.Substring(0, 24) } else { $ipObj.fullLocation }
-                    $wLoc.Text = "地区: $locShort"
-                    $rsTxt = if ($ipObj.riskScore -ge 0) { "风险分 $($ipObj.riskScore)/100" } else { "" }
-                    $wPurity.Text = "纯净度: $($ipObj.purityLabel) $rsTxt"
-                    $wPurity.ForeColor = if ($ipObj.purityLevel -eq "err") { $clrErr } elseif ($ipObj.purityLevel -eq "warn") { $clrWarn } else { $clrOk }
                     $st.LastIp = Get-Date
                 } else {
-                    $wIp.Text = "IP: 检测超时，10秒后自动重试..."
                     $st.LastIp = (Get-Date).AddMinutes(-$ipInt).AddSeconds(10)
                 }
             }
@@ -1432,15 +1351,6 @@ $pollTimer.Add_Tick({
                     }
                     Save-ApiEntries $shared.ApiEntries
                 } finally { [System.Threading.Monitor]::Exit($shared.SyncRoot) }
-                if ($shared.ApiEntries.Count -gt 0) {
-                    $a0 = $shared.ApiEntries[0]
-                    if ($a0.lastError) { $wApi.Text = "$($a0.name): 查询失败"; $wApi.ForeColor = $clrErr }
-                    elseif ($null -ne $a0.lastBalance) {
-                        $sym = if ($a0.currency -eq "USD") { "$" } else { "¥" }
-                        $wApi.Text = "$($a0.name): $sym$($a0.lastBalance) (已用 $($a0.usedPct)%)"
-                        $wApi.ForeColor = $clrPurp
-                    } else { $wApi.Text = "$($a0.name): 有效可用"; $wApi.ForeColor = $clrOk }
-                }
             }
         } catch {} finally {
             if ($st.ApiJob) { $st.ApiJob.Dispose() }
@@ -1462,14 +1372,7 @@ $pollTimer.Add_Tick({
             $ts = $tokenWorker.EndInvoke($st.TokenHandle)[0]
             if (!$ts) { throw 'No usage statistics' }
             $shared.TokenStatsJson = ($ts | ConvertTo-Json -Depth 5 -Compress)
-            function Fmt-T($v) {
-                if ($v -ge 1000000) { return "$([Math]::Round($v / 1000000.0, 2))M" }
-                if ($v -ge 1000) { return "$([Math]::Round($v / 1000.0, 1))K" }
-                return "$v"
-            }
-            $wTok.Text  = "日:$(Fmt-T $ts.todayTotalTok)(¥$($ts.todayCny)) | 月:$(Fmt-T $ts.monthTotalTok)(¥$($ts.monthCny))"
-            $wTok2.Text = "年:$(Fmt-T $ts.yearTotalTok)(¥$($ts.yearCny)) | 调用:$($ts.todayCalls)/$($ts.monthCalls)次"
-        } catch { $wTok2.Text = "本地用量扫描失败，稍后重试" } finally { $st.TokenHandle = $null }
+        } catch {} finally { $st.TokenHandle = $null }
     }
 })
 
