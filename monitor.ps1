@@ -113,18 +113,31 @@ function Save-ApiEntries($list) {
 }
 
 function Load-TokenPricing {
+    $def = [PSCustomObject]@{
+        inputUsdPerM      = 2.0
+        cacheUsdPerM      = 0.2
+        cacheWriteUsdPerM = 2.0
+        outputUsdPerM     = 12.0
+        usdToCny          = 7.25
+        modelOverrides    = [PSCustomObject]@{}
+    }
     if (Test-Path $TokenCfgPath) {
         try {
             $raw = Get-Content -Path $TokenCfgPath -Raw -Encoding UTF8
-            if (-not [string]::IsNullOrWhiteSpace($raw)) { return ($raw | ConvertFrom-Json) }
+            if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                $doc = $raw | ConvertFrom-Json
+                if ($null -ne $doc.inputUsdPerM)      { $def.inputUsdPerM = [double]$doc.inputUsdPerM }
+                if ($null -ne $doc.cacheUsdPerM)      { $def.cacheUsdPerM = [double]$doc.cacheUsdPerM }
+                if ($null -ne $doc.cacheWriteUsdPerM) { $def.cacheWriteUsdPerM = [double]$doc.cacheWriteUsdPerM }
+                else { $def.cacheWriteUsdPerM = $def.inputUsdPerM }
+                if ($null -ne $doc.outputUsdPerM)     { $def.outputUsdPerM = [double]$doc.outputUsdPerM }
+                if ($null -ne $doc.usdToCny -and [double]$doc.usdToCny -gt 0) { $def.usdToCny = [double]$doc.usdToCny }
+                if ($null -ne $doc.modelOverrides)    { $def.modelOverrides = $doc.modelOverrides }
+                return $def
+            }
         } catch {}
     }
-    return [PSCustomObject]@{
-        inputUsdPerM  = 2.0
-        cacheUsdPerM  = 0.2
-        outputUsdPerM = 12.0
-        usdToCny      = 7.25
-    }
+    return $def
 }
 
 function Resolve-ProxyUri($Config) {
@@ -564,16 +577,41 @@ $httpPs = [powershell]::Create()
                 $sr = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
                 $inObj = ($sr.ReadToEnd()) | ConvertFrom-Json
                 $sr.Close()
+                $inR = if ($null -ne $inObj.inputUsdPerM) { [math]::Max(0.0, [double]$inObj.inputUsdPerM) } else { 2.0 }
+                $caR = if ($null -ne $inObj.cacheUsdPerM) { [math]::Max(0.0, [double]$inObj.cacheUsdPerM) } else { 0.2 }
+                $cwR = if ($null -ne $inObj.cacheWriteUsdPerM) { [math]::Max(0.0, [double]$inObj.cacheWriteUsdPerM) } else { $inR }
+                $ouR = if ($null -ne $inObj.outputUsdPerM) { [math]::Max(0.0, [double]$inObj.outputUsdPerM) } else { 12.0 }
+                $fx  = if ($null -ne $inObj.usdToCny -and [double]$inObj.usdToCny -gt 0) { [double]$inObj.usdToCny } else { 7.25 }
+                $cleanOv = [ordered]@{}
+                if ($null -ne $inObj.modelOverrides -and $inObj.modelOverrides.PSObject -and $inObj.modelOverrides.PSObject.Properties) {
+                    foreach ($ep in $inObj.modelOverrides.PSObject.Properties) {
+                        $mk = ([string]$ep.Name).Trim().ToLowerInvariant()
+                        $mv = $ep.Value
+                        if (-not $mk -or $mk.Length -gt 120 -or -not $mv) { continue }
+                        $mIn = if ($null -ne $mv.inputUsdPerM) { [math]::Max(0.0, [double]$mv.inputUsdPerM) } else { $inR }
+                        $mCa = if ($null -ne $mv.cacheUsdPerM) { [math]::Max(0.0, [double]$mv.cacheUsdPerM) } else { $caR }
+                        $mCw = if ($null -ne $mv.cacheWriteUsdPerM) { [math]::Max(0.0, [double]$mv.cacheWriteUsdPerM) } else { $mIn }
+                        $mOu = if ($null -ne $mv.outputUsdPerM) { [math]::Max(0.0, [double]$mv.outputUsdPerM) } else { $ouR }
+                        $cleanOv[$mk] = [ordered]@{
+                            inputUsdPerM      = $mIn
+                            cacheUsdPerM      = $mCa
+                            cacheWriteUsdPerM = $mCw
+                            outputUsdPerM     = $mOu
+                        }
+                    }
+                }
                 $newP = [PSCustomObject]@{
-                    inputUsdPerM  = if ($null -ne $inObj.inputUsdPerM) { [double]$inObj.inputUsdPerM } else { 2.0 }
-                    cacheUsdPerM  = if ($null -ne $inObj.cacheUsdPerM) { [double]$inObj.cacheUsdPerM } else { 0.2 }
-                    outputUsdPerM = if ($null -ne $inObj.outputUsdPerM) { [double]$inObj.outputUsdPerM } else { 12.0 }
-                    usdToCny      = if ($null -ne $inObj.usdToCny -and [double]$inObj.usdToCny -gt 0) { [double]$inObj.usdToCny } else { 7.25 }
+                    inputUsdPerM      = $inR
+                    cacheUsdPerM      = $caR
+                    cacheWriteUsdPerM = $cwR
+                    outputUsdPerM     = $ouR
+                    usdToCny          = $fx
+                    modelOverrides    = [PSCustomObject]$cleanOv
                 }
                 [System.Threading.Monitor]::Enter($Shared.SyncRoot)
                 try {
                     $Shared.TokenPricing = $newP
-                    Set-Content -Path $Shared.TokenCfgPath -Value ($newP | ConvertTo-Json -Compress) -Encoding UTF8
+                    Set-Content -Path $Shared.TokenCfgPath -Value ($newP | ConvertTo-Json -Depth 5 -Compress) -Encoding UTF8
                 } finally { [System.Threading.Monitor]::Exit($Shared.SyncRoot) }
                 $Shared.TriggerTokenScan = $true
                 $body = '{"ok":true}'
@@ -1404,7 +1442,7 @@ $pollTimer.Add_Tick({
         try {
             $ts = $tokenWorker.EndInvoke($st.TokenHandle)[0]
             if (!$ts) { throw 'No usage statistics' }
-            $shared.TokenStatsJson = ($ts | ConvertTo-Json -Depth 5 -Compress)
+            $shared.TokenStatsJson = ($ts | ConvertTo-Json -Depth 6 -Compress)
         } catch {} finally { $st.TokenHandle = $null }
     }
 })

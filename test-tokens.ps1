@@ -20,7 +20,7 @@ try {
     try { & $scan -ProfileRoot '\\invalid\share' } catch { $rejected = $_.Exception.Message -like '*local disk*' }
     Assert-Usage $rejected 'Reject UNC paths before disk access'
     $empty = Get-Sample
-    Assert-Usage (!$empty.available -and $empty.totalTok -eq 0 -and $empty.agents.Count -eq 4) 'Empty installation'
+    Assert-Usage (!$empty.available -and $empty.totalTok -eq 0 -and $empty.agents.Count -eq 7) 'Empty installation'
     $stamp = $now.ToUniversalTime().ToString('o')
     $yesterday = $now.Date.AddSeconds(-1).ToUniversalTime().ToString('o')
     $first = '{"timestamp":"@","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}'.Replace('@',$yesterday)
@@ -65,10 +65,145 @@ try {
             [void]$worker.AddCommand($scan).AddParameter('ProfileRoot',$dir).AddParameter('Now',$now).AddParameter('Cache',$cache)
             $handle = $worker.BeginInvoke()
             $obj = $worker.EndInvoke($handle)[0]
-            $json = $obj | ConvertTo-Json -Depth 5 -Compress
+            $json = $obj | ConvertTo-Json -Depth 6 -Compress
             Assert-Usage (!$worker.HadErrors -and ($json|ConvertFrom-Json).agents[1].todayTotalTok -eq 269) "Dashboard worker JSON round $round"
         }
     } finally { $worker.Dispose() }
+
+    # --- Per-model pricing, native log costs, cache writes, long-context & overrides ---
+    $dir2 = Join-Path ([IO.Path]::GetTempPath()) ('usage-model-test-' + [guid]::NewGuid())
+    $cache2 = @{}
+    function Write-Fixture2($Path,$Lines) {
+        $file = Join-Path $dir2 $Path
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::WriteAllLines($file,[string[]]$Lines,[Text.UTF8Encoding]::new($false))
+    }
+    try {
+        # 1. Antigravity: gemini-4-neon-medium ($3/$0.15/$15), claude-opus-5-5-high ($4/$0.20/$5/$20), and unknown model (fallback)
+        Write-Fixture2 '.gemini\antigravity\brain\s1\transcript.jsonl' @(
+            '{"type":"PLANNER_RESPONSE","created_at":"2026-12-26T10:00:00","model":"gemini-4-neon-medium","input_tokens":1000000,"cache_read_tokens":2000000,"output_tokens":100000}',
+            '{"type":"PLANNER_RESPONSE","created_at":"2026-12-26T10:05:00","model":"claude-opus-5-5-high","input_tokens":500000,"cache_read_tokens":1000000,"cache_write_tokens":200000,"output_tokens":100000}',
+            '{"type":"PLANNER_RESPONSE","created_at":"2026-12-26T10:10:00","model":"mystery-model-x","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}'
+        )
+        # 2. Codex: gpt-6.3-astra standard (<=272K: $8/$0.4/$40) + long-context (>272K: $16/$0.8/$60)
+        $ctx = '{"timestamp":"2026-12-26T10:00:00Z","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}'
+        $cxStd = '{"timestamp":"2026-12-26T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":10000},"last_token_usage":{"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":10000}}}}'
+        $cxLong = '{"timestamp":"2026-12-26T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":400000,"cached_input_tokens":250000,"output_tokens":20000},"last_token_usage":{"input_tokens":300000,"cached_input_tokens":200000,"output_tokens":10000}}}}'
+        Write-Fixture2 '.codex\sessions\rollout-11111111-2222-3333-4444-555555555555.jsonl' @($ctx, $cxStd, $cxLong)
+        # 3. Grok: native costUsdTicks ($1.057796) + multi-model breakdown
+        $gkDoc = '{"updatedAt":"2026-12-26T10:00:00","turns":[{"turnNumber":1,"endedAt":"2026-12-26T10:00:00","primaryModelId":"grok-4.7-build","inputTokens":1530229,"cachedReadTokens":1444736,"cacheCreationTokens":0,"outputTokens":27407,"modelCalls":26,"costUsdTicks":10577960000,"modelUsage":{"grok-4.7-build":{"inputTokens":1530229,"cachedReadTokens":1444736,"cacheCreationTokens":0,"outputTokens":27407,"modelCalls":26,"costUsdTicks":10577960000}}}]}'
+        Write-Fixture2 '.grok\sessions\g1\usage.json' $gkDoc
+        # 4. Copilot: native totalNanoAiu (1e11 = $1) + cacheWriteTokens inside inputTokens
+        $cpNative = '{"type":"session.usage_record","timestamp":"2026-12-26T10:00:00","data":{"usage":{"accounting":{"usageId":"cp1"},"model":"gpt-6-luna","inputTokens":18178,"cacheReadTokens":17232,"cacheWriteTokens":943,"outputTokens":149,"copilotUsage":{"totalNanoAiu":36499500}}}}'
+        Write-Fixture2 '.copilot\session-state\c1\events.jsonl' @($cpNative)
+        # 5. MiniMax: fresh input separated from cacheRead/cacheWrite, cost.total=0 falls through to catalog
+        $msTs = ([datetimeoffset]$now).ToUnixTimeMilliseconds()
+        $mmUser = '{"message_id":"u1","message":{"role":"user","timestamp":' + $msTs + '}}'
+        $mmM4   = '{"message_id":"m1","message":{"role":"assistant","model":"MiniMax-M4","timestamp":' + $msTs + ',"usage":{"input":1000000,"output":100000,"cacheRead":2000000,"cacheWrite":0,"totalTokens":3100000,"cost":{"total":0}}}}'
+        $mmDs   = '{"message_id":"m2","message":{"role":"assistant","model":"DeepSeek-Flash","timestamp":' + $msTs + ',"usage":{"input":1000000,"output":500000,"cacheRead":1000000,"cacheWrite":0,"totalTokens":2500000,"cost":{"total":0}}}}'
+        Write-Fixture2 '.minimax\v2\sessions\2026\12\26\s1\messages.jsonl' @($mmUser, $mmM4, $mmM4, $mmDs)
+        # 6. Open Design: amr (deepseek-v4.1-flash) counted with thought_tokens; delegated codex run skipped
+        $odAmr = @(
+            '{"id":1,"event":"start","data":{"agentId":"amr","streamFormat":"acp-json-rpc"}}',
+            ('{"id":2,"event":"agent","data":{"type":"status","label":"model","model":"deepseek-v4.1-flash"},"timestamp":' + $msTs + '}'),
+            ('{"id":3,"event":"agent","data":{"type":"usage","usage":{"input_tokens":100000,"output_tokens":50000,"cached_read_tokens":200000,"thought_tokens":50000,"total_tokens":400000}},"timestamp":' + $msTs + '}')
+        )
+        $odCodex = @(
+            '{"id":1,"event":"start","data":{"agentId":"codex","streamFormat":"codex-app-server"}}',
+            ('{"id":2,"event":"agent","data":{"type":"usage","usage":{"input_tokens":500000,"output_tokens":10000,"cached_read_tokens":100000,"total_tokens":510000},"usageScope":"sessionCumulative"},"timestamp":' + $msTs + '}')
+        )
+        Write-Fixture2 'AppData\Roaming\Open Design\namespaces\release-stable-win\data\runs\r-amr\events.jsonl' $odAmr
+        Write-Fixture2 'AppData\Roaming\Open Design\namespaces\release-stable-win\data\runs\r-codex\events.jsonl' $odCodex
+
+        # 7. DSH .zstd: multi-frame concatenated zstd (like real DSH append logs) with both opendesign & deepseek-account
+        $dshPath = Join-Path $dir2 '.dsh\sessions\mix\session-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.zstd'
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dshPath))
+        $dshFrame1 = @(
+            ('{"type":"model/selection","seq":1,"time":' + $msTs + ',"data":{"model":"deepseek-v4.1-flash-1214","provider":"opendesign"}}'),
+            ('{"type":"user/message","seq":2,"time":' + $msTs + ',"data":{}}'),
+            ('{"type":"assistant/message","seq":3,"time":' + $msTs + ',"data":{"usage":{"inputTokens":100000,"cacheReadTokens":1000000,"outputTokens":100000,"totalTokens":1200000}}}')
+        ) -join "`n"
+        $dshFrame2 = @(
+            ('{"type":"model/selection","seq":4,"time":' + $msTs + ',"data":{"model":"deepseek-v4-pro","provider":"deepseek-account"}}'),
+            ('{"type":"assistant/message","seq":5,"time":' + $msTs + ',"data":{"usage":{"inputTokens":1000000,"cacheReadTokens":1000000,"outputTokens":500000,"totalTokens":2500000}}}')
+        ) -join "`n"
+        $f1Tmp = Join-Path $dir2 'dsh-f1.jsonl'
+        $f2Tmp = Join-Path $dir2 'dsh-f2.jsonl'
+        [IO.File]::WriteAllText($f1Tmp, $dshFrame1 + "`n", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($f2Tmp, $dshFrame2 + "`n", [Text.UTF8Encoding]::new($false))
+        & node -e "const fs=require('fs'),z=require('zlib');fs.writeFileSync(process.argv[3],Buffer.concat([z.zstdCompressSync(fs.readFileSync(process.argv[1])),z.zstdCompressSync(fs.readFileSync(process.argv[2]))]))" $f1Tmp $f2Tmp $dshPath
+        Remove-Item $f1Tmp, $f2Tmp -Force
+
+        $mRes = & $scan -ProfileRoot $dir2 -Now $now -Cache $cache2
+        $ag = $mRes.agents | Where-Object { $_.name -eq 'Antigravity' }
+        $cx = $mRes.agents | Where-Object { $_.name -eq 'Codex' }
+        $gk = $mRes.agents | Where-Object { $_.name -eq 'Grok' }
+        $cp = $mRes.agents | Where-Object { $_.name -eq 'Copilot' }
+        $mm = $mRes.agents | Where-Object { $_.name -eq 'MiniMax' }
+        $od = $mRes.agents | Where-Object { $_.name -eq 'Open Design' }
+        $dh = $mRes.agents | Where-Object { $_.name -eq 'DeepSeek Harness' }
+
+        # Antigravity expected USD:
+        # neon-medium: 1M*3 + 2M*0.15 + 0.1M*15 = 3 + 0.3 + 1.5 = $4.80
+        # opus-5-5-high: 0.5M*4 + 1M*0.2 + 0.2M*5 + 0.1M*20 = 2 + 0.2 + 1 + 2 = $5.20
+        # mystery-model-x (fallback $2/$0.2/$12): 1M*2 = $2.00
+        $mNeon = $ag.models | Where-Object { $_.name -eq 'gemini-4-neon-medium' }
+        $mOpus = $ag.models | Where-Object { $_.name -eq 'claude-opus-5-5-high' }
+        $mUnk  = $ag.models | Where-Object { $_.name -eq 'mystery-model-x' }
+        Assert-Usage ($mNeon.todayUsd -eq 4.8 -and $mNeon.pricingSource -eq 'catalog') 'Antigravity prefix catalog pricing (gemini-4-neon-medium)'
+        Assert-Usage ($mOpus.todayUsd -eq 5.2 -and $mOpus.todayCacheWriteTok -eq 200000 -and $mOpus.pricingSource -eq 'catalog') 'Antigravity cache write pricing (claude-opus-5-5-high)'
+        Assert-Usage ($mUnk.todayUsd -eq 2.0 -and $mUnk.pricingSource -eq 'fallback') 'Unknown model falls back to user default rate'
+
+        # Codex expected USD:
+        # std: fresh=50K*$8 + cache=50K*$0.4 + out=10K*$40 = 0.40 + 0.02 + 0.40 = $0.82
+        # long (>272K): delta in=300K, cache=200K => fresh=100K*$16 + cache=200K*$0.8 + out=10K*$60 = 1.60 + 0.16 + 0.60 = $2.36
+        # total = $3.18
+        Assert-Usage ($cx.todayUsd -eq 3.18 -and $cx.models.Count -eq 1 -and $cx.models[0].name -eq 'gpt-6.3-astra') 'Codex turn_context model and >272K long-context tier'
+
+        # Grok native ticks: 10577960000 / 1e10 = $1.0578
+        Assert-Usage ($gk.todayUsd -eq 1.0578 -and $gk.models[0].pricingSource -eq 'native' -and $gk.models[0].name -eq 'grok-4.7-build') 'Grok native costUsdTicks pricing'
+
+        # Copilot native nanoAiu: 36499500 / 1e11 = $0.000364995 -> rounded 4 decimals = 0.0004
+        Assert-Usage ($cp.todayUsd -eq 0.0004 -and $cp.todayCacheWriteTok -eq 943 -and $cp.models[0].pricingSource -eq 'native' -and $cp.models[0].name -eq 'gpt-6-luna') 'Copilot native totalNanoAiu and cacheWriteTokens'
+
+        # MiniMax expected USD:
+        # MiniMax-M4: 1M*0.8 + 2M*0.05 + 0.1M*3.1 = 0.8 + 0.1 + 0.31 = $1.21
+        # DeepSeek-Flash: 1M*0.3 + 1M*0.006 + 0.5M*1.2 = 0.3 + 0.006 + 0.6 = $0.906
+        # total = $2.116, totalTok = 3100000 + 2500000 = 5600000, userMsgs = 1, calls = 2 (deduped m1)
+        Assert-Usage ($mm.todayUsd -eq 2.116 -and $mm.todayTotalTok -eq 5600000 -and $mm.todayCalls -eq 2 -and $mm.todayUserMsgs -eq 1 -and $mm.models.Count -eq 2) 'MiniMax messages.jsonl deduplication and catalog pricing'
+
+        # Open Design expected USD (amr + DSH opendesign routed together; delegated codex skipped):
+        # amr deepseek-v4.1-flash: 0.1M*0.3 + 0.2M*0.006 + 0.1M*1.2 = $0.1512 (400,000 tok)
+        # dsh opendesign deepseek-v4.1-flash-1214: 0.1M*0.3 + 1M*0.006 + 0.1M*1.2 = 0.03 + 0.006 + 0.12 = $0.156 (1,200,000 tok)
+        # combined = $0.3072, totalTok = 1,600,000, calls = 2, models = 2
+        Assert-Usage ($od.todayUsd -eq 0.3072 -and $od.todayTotalTok -eq 1600000 -and $od.todayCalls -eq 2 -and $od.models.Count -eq 2) 'Open Design combines desktop amr with DSH opendesign zstd and skips codex'
+
+        # DeepSeek Harness expected USD (deepseek-v4-pro: $1.32 / $0.044 / $3.96):
+        # 1M*1.32 + 1M*0.044 + 0.5M*3.96 = 1.32 + 0.044 + 1.98 = $3.344
+        Assert-Usage ($dh.todayUsd -eq 3.344 -and $dh.todayTotalTok -eq 2500000 -and $dh.todayCalls -eq 1 -and $dh.models[0].name -eq 'deepseek-v4-pro') 'DeepSeek Harness zstd routes deepseek-account and prices deepseek-v4-pro'
+
+        # User modelOverrides takes precedence over BOTH catalog and native on warm cache
+        $ovPricing = @{
+            inputUsdPerM = 2.0; cacheUsdPerM = 0.2; outputUsdPerM = 12.0; usdToCny = 7.0
+            modelOverrides = @{
+                'gpt-6-luna' = @{ inputUsdPerM = 100.0; cacheUsdPerM = 10.0; cacheWriteUsdPerM = 100.0; outputUsdPerM = 500.0 }
+                'gemini-4-neon' = @{ inputUsdPerM = 1.0; cacheUsdPerM = 0.1; cacheWriteUsdPerM = 1.0; outputUsdPerM = 5.0 }
+            }
+        }
+        $ovRes = & $scan -ProfileRoot $dir2 -Now $now -Cache $cache2 -Pricing $ovPricing
+        $ovNeon = ($ovRes.agents | Where-Object { $_.name -eq 'Antigravity' }).models | Where-Object { $_.name -eq 'gemini-4-neon-medium' }
+        $ovLuna = ($ovRes.agents | Where-Object { $_.name -eq 'Copilot' }).models | Where-Object { $_.name -eq 'gpt-6-luna' }
+        # neon override: 1M*1 + 2M*0.1 + 0.1M*5 = $1.70
+        # luna override: fresh=(18178-17232-943)=3*100 + 17232*10 + 943*100 + 149*500 = (300 + 172320 + 94300 + 74500)/1e6 = $0.34142 -> 0.3414
+        Assert-Usage ($ovNeon.todayUsd -eq 1.7 -and $ovNeon.pricingSource -eq 'override') 'User prefix modelOverride beats catalog on warm cache'
+        Assert-Usage ($ovLuna.todayUsd -eq 0.3414 -and $ovLuna.pricingSource -eq 'override') 'User exact modelOverride beats native cost and preserves freshIn=In-CacheR-CacheW'
+
+        # Verify single-model agents serialize models as JSON array (not scalar)
+        $jsonCheck = $mRes | ConvertTo-Json -Depth 6 -Compress
+        Assert-Usage ($jsonCheck -match '"name":"Codex".*?"models":\[\{' -or $jsonCheck -match '"models":\[\{"[^"]+":"gpt-6\.3-astra"') 'Single-model agent serializes models as JSON array'
+    } finally {
+        if (Test-Path -LiteralPath $dir2) { Remove-Item -LiteralPath $dir2 -Recurse -Force }
+    }
     Write-Host "PowerShell $($PSVersionTable.PSVersion) tests passed"
 } finally {
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }

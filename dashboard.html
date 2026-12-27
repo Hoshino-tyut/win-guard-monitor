@@ -129,6 +129,20 @@
     .tok-table :is(td,th):not(:first-child) { text-align:right; }
     .tok-table small { display:block; margin-top:4px; color:var(--text-muted); font-size:12px; }
     .tok-table tbody tr:hover { background:var(--bg); }
+    .tok-agent-row th { font-weight:700; color:var(--text); }
+    .tok-toggle { background:none; border:none; color:var(--text); font:inherit; cursor:pointer; display:inline-flex; align-items:center; gap:6px; padding:0; }
+    .tok-toggle:hover { color:var(--accent); }
+    .tok-caret { display:inline-block; width:12px; color:var(--text-muted); font-size:11px; }
+    .tok-model-row { background:rgba(148,163,184,0.035); }
+    .tok-model-row th { padding-left:28px; font-weight:500; color:var(--text); white-space:normal; min-width:240px; }
+    .tok-model-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .tok-model-id { font-family:Consolas,monospace; font-size:12.5px; }
+    .tok-rate-hint { font-size:11px; color:var(--text-muted); margin-top:3px; font-family:Consolas,monospace; }
+    .tok-ov-list { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+    .tok-ov-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; border-radius:8px; background:var(--bg-card); border:1px solid var(--border); font-size:12px; flex-wrap:wrap; }
+    .tok-ov-divider { margin:12px 0 8px; padding-top:10px; border-top:1px solid var(--border); font-size:12px; font-weight:600; color:var(--text-muted); }
+    .tok-ov-grid { display:grid; grid-template-columns:2fr repeat(4,1fr) auto; gap:10px; align-items:end; }
+    @media (max-width: 860px) { .tok-ov-grid { grid-template-columns:repeat(2,1fr); } }
     .code-tag { font-family: Consolas, monospace; font-size: 12px; padding: 2px 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); white-space: nowrap; }
     .log-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
     .log-toolbar select, .log-toolbar input {
@@ -261,10 +275,10 @@
           <span>Token 消耗与费用折算（今日 · 本月 · 本年）</span>
           <span id="progCardBadge" class="badge info" style="display:none;">-</span>
         </div>
-        <div class="meta">纯本机日志只读统计、零联网不消耗额度；人民币为按参考单价估算值，非实际账单扣款。</div>
+        <div class="meta">纯本机日志只读统计、零联网不消耗额度；优先采用日志自带原价（Grok/Copilot），其余按具体模型官方价折算，未知模型回退兜底价。</div>
         <div class="meta" id="tokSub">正在读取本地用量…</div>
       </div>
-      <button class="btn" onclick="toggleTokForm()">单价/汇率设置</button>
+      <button class="btn" onclick="toggleTokForm()">模型单价/汇率设置</button>
     </div>
     <div class="tok-cards">
       <div style="padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
@@ -289,22 +303,37 @@
     </div>
 
     <div class="table-wrap">
-      <table class="tok-table" aria-label="各智能体 Token、调用次数与参考费用">
-        <thead><tr><th>本地智能体</th><th>今日</th><th>本月</th><th>本年</th></tr></thead>
+      <table class="tok-table" aria-label="各智能体与模型 Token、调用次数与参考费用">
+        <thead><tr><th>本地智能体 / 模型明细</th><th>今日</th><th>本月</th><th>本年</th></tr></thead>
         <tbody id="tokRows"></tbody>
       </table>
     </div>
-    <div class="meta">输入已含缓存，合计为输入加输出。仅统计可读日志，跳过 DSH 等 zstd 压缩记录。</div>
+    <div class="meta">输入已含缓存读与缓存写，合计为输入加输出；点击智能体名称可折叠或展开下属模型明细。DSH `.zstd` 会话自动按渠道归类到 Open Design 套餐或 DeepSeek Harness。</div>
     <div id="tokForm" class="api-form">
+      <div style="font-size:12px;font-weight:600;color:var(--text-muted);margin-bottom:8px;">通用汇率与未知模型兜底单价（仅作用于日志无原价且未命中价目表的模型）</div>
       <div class="form-grid">
-        <div class="field"><label>输入价 ($/百万Token)</label><input id="fInR" type="number" step="0.1" value="2.0" /></div>
-        <div class="field"><label>缓存价 ($/百万Token)</label><input id="fCaR" type="number" step="0.05" value="0.2" /></div>
-        <div class="field"><label>输出价 ($/百万Token)</label><input id="fOuR" type="number" step="0.5" value="12.0" /></div>
-        <div class="field"><label>美元兑人民币汇率</label><input id="fFx" type="number" step="0.01" value="7.25" /></div>
+        <div class="field"><label>兜底输入价 ($/百万)</label><input id="fInR" type="number" step="0.1" min="0" value="2.0" /></div>
+        <div class="field"><label>兜底缓存读 ($/百万)</label><input id="fCaR" type="number" step="0.05" min="0" value="0.2" /></div>
+        <div class="field"><label>兜底输出价 ($/百万)</label><input id="fOuR" type="number" step="0.5" min="0" value="12.0" /></div>
+        <div class="field"><label>美元兑人民币汇率</label><input id="fFx" type="number" step="0.01" min="0.01" value="7.25" /></div>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-        <button class="btn" onclick="toggleTokForm()">取消</button>
-        <button class="btn primary" onclick="saveTokPricing()">保存并重算</button>
+      <div class="tok-ov-divider">按模型自定义覆盖价（覆盖内置官方价与日志原价，可填完整模型名或前缀如 gemini-4-neon）</div>
+      <div class="tok-ov-grid">
+        <div class="field">
+          <label>模型名称</label>
+          <input id="fOvModel" list="tokModelSuggestions" placeholder="选择或输入模型名..." onchange="onOvModelSelect()" />
+          <datalist id="tokModelSuggestions"></datalist>
+        </div>
+        <div class="field"><label>输入 $/M</label><input id="fOvIn" type="number" step="0.05" min="0" placeholder="3.0" /></div>
+        <div class="field"><label>缓存读 $/M</label><input id="fOvCa" type="number" step="0.01" min="0" placeholder="0.15" /></div>
+        <div class="field"><label>缓存写 $/M</label><input id="fOvCw" type="number" step="0.05" min="0" placeholder="3.0" /></div>
+        <div class="field"><label>输出 $/M</label><input id="fOvOu" type="number" step="0.1" min="0" placeholder="15.0" /></div>
+        <div class="field"><button class="btn" type="button" onclick="addModelOverride()">+ 添加覆盖</button></div>
+      </div>
+      <div id="tokOvList" class="tok-ov-list"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button class="btn" type="button" onclick="toggleTokForm()">取消</button>
+        <button class="btn primary" type="button" onclick="saveTokPricing()">保存并重算</button>
       </div>
     </div>
   </div>
@@ -442,6 +471,8 @@
 <script>
   let gHistory = [];
   let latestTok = null;
+  const collapsedAgents = new Set();
+  let draftModelOverrides = {};
 
   function applyTheme(t) {
     document.documentElement.setAttribute('data-theme', t);
@@ -591,6 +622,137 @@
     canvas.onmouseleave = () => { tip.style.display = 'none'; };
   }
 
+  const SOURCE_BADGE = {
+    native:   { text: '日志原价', cls: 'ok' },
+    catalog:  { text: '官方价',   cls: 'info' },
+    override: { text: '自定义',   cls: 'purp' },
+    fallback: { text: '兜底价',   cls: 'warn' },
+    mixed:    { text: '混合',     cls: 'info' }
+  };
+
+  function fmtRateNum(v) {
+    const n = Number(v || 0);
+    return Number(n.toFixed(4)).toString();
+  }
+
+  function makeSourceBadge(src) {
+    const info = SOURCE_BADGE[src] || SOURCE_BADGE.fallback;
+    const sp = document.createElement('span');
+    sp.className = 'badge ' + info.cls;
+    sp.textContent = info.text;
+    return sp;
+  }
+
+  function fillPeriodCell(cell, obj, p, count, money) {
+    const tot = Number(obj[p + 'TotalTok'] || 0);
+    const calls = Number(obj[p + 'Calls'] || 0);
+    const cny = Number(obj[p + 'Cny'] || 0);
+    const usd = Number(obj[p + 'Usd'] || 0);
+    const inTok = Number(obj[p + 'InTok'] || 0);
+    const cacheTok = Number(obj[p + 'CacheTok'] || 0);
+    if (!tot && !calls) {
+      cell.textContent = '0';
+      const sub = document.createElement('small');
+      sub.textContent = '0 次 · ¥0.00';
+      cell.append(sub);
+      return;
+    }
+    cell.textContent = count(tot) + ' Tokens';
+    cell.title = `约 $${usd.toFixed(4)} USD`;
+    const sub = document.createElement('small');
+    const hitStr = inTok > 0 ? ` · 命中 ${Math.round((cacheTok * 1000) / inTok) / 10}%` : '';
+    sub.textContent = `${count(calls)} 次${hitStr} · 约 ${money(cny)}`;
+    cell.append(sub);
+  }
+
+  function renderTokTable() {
+    const s = latestTok;
+    if (!s || !Array.isArray(s.agents)) return;
+    const periods = ['today','month','year'];
+    const count = n => Number(n || 0).toLocaleString('zh-CN');
+    const money = n => '¥' + Number(n || 0).toFixed(2);
+    const rows = document.createDocumentFragment();
+    for (const agent of s.agents) {
+      const models = Array.isArray(agent.models) ? agent.models : [];
+      const collapsed = collapsedAgents.has(agent.name);
+      const row = document.createElement('tr');
+      row.className = 'tok-agent-row';
+      const label = document.createElement('th');
+      label.scope = 'row';
+      if (models.length) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tok-toggle';
+        btn.onclick = () => {
+          if (collapsedAgents.has(agent.name)) collapsedAgents.delete(agent.name);
+          else collapsedAgents.add(agent.name);
+          renderTokTable();
+        };
+        const caret = document.createElement('span');
+        caret.className = 'tok-caret';
+        caret.textContent = collapsed ? '▸' : '▾';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = agent.name;
+        const cntSpan = document.createElement('span');
+        cntSpan.style.cssText = 'font-size:11px;color:var(--text-muted);font-weight:400;';
+        cntSpan.textContent = `(${models.length} 模型)`;
+        btn.append(caret, nameSpan, cntSpan);
+        label.append(btn);
+      } else {
+        label.textContent = agent.name;
+      }
+      row.append(label);
+      for (const p of periods) {
+        const cell = row.insertCell();
+        if (!agent.available) { cell.textContent = '无可用记录'; continue; }
+        fillPeriodCell(cell, agent, p, count, money);
+      }
+      rows.append(row);
+
+      if (!collapsed && models.length) {
+        for (const m of models) {
+          const mRow = document.createElement('tr');
+          mRow.className = 'tok-model-row';
+          const mLabel = document.createElement('th');
+          mLabel.scope = 'row';
+          const head = document.createElement('div');
+          head.className = 'tok-model-head';
+          const idEl = document.createElement('span');
+          idEl.className = 'tok-model-id';
+          idEl.textContent = m.name;
+          head.append(idEl, makeSourceBadge(m.pricingSource));
+          mLabel.append(head);
+
+          const hint = document.createElement('div');
+          hint.className = 'tok-rate-hint';
+          if (m.pricingSource === 'native') {
+            hint.textContent = m.totalCacheWriteTok > 0
+              ? `日志原生计费 · 含缓存写 ${fmtTok(m.totalCacheWriteTok)}`
+              : '日志原生计费（含阶梯与缓存折扣）';
+          } else if (m.rates) {
+            const parts = [`入 $${fmtRateNum(m.rates.input)}`, `缓读 $${fmtRateNum(m.rates.cacheRead)}`];
+            if (m.rates.cacheWrite !== m.rates.input || m.totalCacheWriteTok > 0) {
+              parts.push(`缓写 $${fmtRateNum(m.rates.cacheWrite)}`);
+            }
+            parts.push(`出 $${fmtRateNum(m.rates.output)} /M`);
+            if (m.rates.longContextThreshold > 0) {
+              parts.push(`>${Math.round(m.rates.longContextThreshold / 1000)}K阶梯`);
+            }
+            hint.textContent = parts.join(' · ');
+          }
+          mLabel.append(hint);
+          mRow.append(mLabel);
+          for (const p of periods) {
+            const cell = mRow.insertCell();
+            fillPeriodCell(cell, m, p, count, money);
+          }
+          rows.append(mRow);
+        }
+      }
+    }
+    document.getElementById('tokRows').replaceChildren(rows);
+  }
+
   async function fetchTokens() {
     try {
       const res = await fetch('/api/tokens');
@@ -598,37 +760,101 @@
       if (!s || !Array.isArray(s.agents)) return;
       latestTok = s;
       const periods = ['today','month','year'];
-      const count = n => Number(n).toLocaleString('zh-CN');
-      const money = n => '¥' + Number(n).toFixed(2);
+      const count = n => Number(n || 0).toLocaleString('zh-CN');
+      const money = n => '¥' + Number(n || 0).toFixed(2);
       for (const p of periods) {
         const id = 'tok' + p[0].toUpperCase() + p.slice(1);
-        document.getElementById(id+'Cny').textContent = `${fmtTok(s[p+'TotalTok'])}（约 ${money(s[p+'Cny'])}）`;
+        const cnyEl = document.getElementById(id+'Cny');
+        cnyEl.textContent = `${fmtTok(s[p+'TotalTok'])}（约 ${money(s[p+'Cny'])}）`;
+        cnyEl.title = `约 $${Number(s[p+'Usd'] || 0).toFixed(4)} USD`;
         document.getElementById(id+'Meta').textContent = `${count(s[p+'Calls'])} 次调用 · ${count(s[p+'TotalTok'])} Tokens`;
       }
-      const rows = document.createDocumentFragment();
-      for (const agent of s.agents) {
-        const row = document.createElement('tr');
-        const label = document.createElement('th');
-        label.scope = 'row';
-        label.textContent = agent.name;
-        row.append(label);
-        for (const p of periods) {
-          const cell = row.insertCell();
-          if (!agent.available) { cell.textContent = '无可用记录'; continue; }
-          cell.textContent = count(agent[p+'TotalTok']) + ' Tokens';
-          const sub = document.createElement('small');
-          sub.textContent = `${count(agent[p+'Calls'])} 次调用 · 约 ${money(agent[p+'Cny'])}`;
-          cell.append(sub);
-        }
-        rows.append(row);
-      }
-      document.getElementById('tokRows').replaceChildren(rows);
+      renderTokTable();
+      const todayHit = s.todayInTok > 0 ? ` · 命中 ${(s.todayCacheTok * 100 / s.todayInTok).toFixed(1)}%` : '';
+      const todayCw = s.todayCacheWriteTok > 0 ? ` / 缓存写 ${fmtTok(s.todayCacheWriteTok)}` : '';
       document.getElementById('tokSub').textContent =
-        s.available ? `今日活跃会话 ${s.todayConvs} 个 · 调用 ${s.todayCalls} 次 · 更新 ${s.updatedAt}` : '未检测到可用的本地用量记录';
+        s.available ? `今日活跃会话 ${s.todayConvs} 个 · 调用 ${s.todayCalls} 次 · 价目表 ${s.catalogVersion || '-'} · 更新 ${s.updatedAt}` : '未检测到可用的本地用量记录';
       document.getElementById('tokDetail').innerHTML =
-        `<span>今日明细：输入 ${fmtTok(s.todayInTok)} / 缓存 ${fmtTok(s.todayCacheTok)} / 输出 ${fmtTok(s.todayOutTok)}</span>` +
-        `<span>历史总计：${s.totalCalls} 次调用 · ${fmtTok(s.totalTok)} Tokens（约 ${money(s.totalCny)}）</span>`;
+        `<span>今日明细：输入 ${fmtTok(s.todayInTok)} / 缓存读 ${fmtTok(s.todayCacheTok)}${todayCw} / 输出 ${fmtTok(s.todayOutTok)}${todayHit}</span>` +
+        `<span>历史总计：${count(s.totalCalls)} 次调用 · ${fmtTok(s.totalTok)} Tokens（约 ${money(s.totalCny)} / $${Number(s.totalUsd || 0).toFixed(2)}）</span>`;
     } catch { document.getElementById('tokSub').textContent = '用量更新失败，稍后自动重试'; }
+  }
+
+  function getDetectedModelMap() {
+    const map = {};
+    if (latestTok && Array.isArray(latestTok.agents)) {
+      for (const a of latestTok.agents) {
+        for (const m of (a.models || [])) {
+          if (m.name && m.name !== '(未记录模型)') map[m.name.toLowerCase()] = m;
+        }
+      }
+    }
+    return map;
+  }
+
+  function renderOverrideList() {
+    const wrap = document.getElementById('tokOvList');
+    const keys = Object.keys(draftModelOverrides);
+    if (!keys.length) {
+      wrap.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">当前未设置自定义覆盖价（所有已知模型自动使用日志原价或内置官方价）。</div>';
+      return;
+    }
+    wrap.replaceChildren();
+    for (const k of keys) {
+      const v = draftModelOverrides[k];
+      const item = document.createElement('div');
+      item.className = 'tok-ov-item';
+      const left = document.createElement('span');
+      left.innerHTML = `<span class="code-tag"></span> 入 $${fmtRateNum(v.inputUsdPerM)} · 缓读 $${fmtRateNum(v.cacheUsdPerM)} · 缓写 $${fmtRateNum(v.cacheWriteUsdPerM)} · 出 $${fmtRateNum(v.outputUsdPerM)} /M`;
+      left.querySelector('.code-tag').textContent = k;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn danger';
+      del.style.cssText = 'padding:2px 8px;font-size:11px;';
+      del.textContent = '移除';
+      del.onclick = () => { delete draftModelOverrides[k]; renderOverrideList(); };
+      item.append(left, del);
+      wrap.append(item);
+    }
+  }
+
+  function onOvModelSelect() {
+    const key = document.getElementById('fOvModel').value.trim().toLowerCase();
+    if (!key) return;
+    const ov = draftModelOverrides[key];
+    if (ov) {
+      document.getElementById('fOvIn').value = ov.inputUsdPerM;
+      document.getElementById('fOvCa').value = ov.cacheUsdPerM;
+      document.getElementById('fOvCw').value = ov.cacheWriteUsdPerM;
+      document.getElementById('fOvOu').value = ov.outputUsdPerM;
+      return;
+    }
+    const det = getDetectedModelMap()[key];
+    if (det && det.rates) {
+      document.getElementById('fOvIn').value = det.rates.input;
+      document.getElementById('fOvCa').value = det.rates.cacheRead;
+      document.getElementById('fOvCw').value = det.rates.cacheWrite;
+      document.getElementById('fOvOu').value = det.rates.output;
+    }
+  }
+
+  function addModelOverride() {
+    const key = document.getElementById('fOvModel').value.trim().toLowerCase();
+    if (!key) { alert('请输入或选择模型名称'); return; }
+    const inR = parseFloat(document.getElementById('fOvIn').value);
+    const caR = parseFloat(document.getElementById('fOvCa').value);
+    const cwRaw = document.getElementById('fOvCw').value;
+    const ouR = parseFloat(document.getElementById('fOvOu').value);
+    if (isNaN(inR) || isNaN(caR) || isNaN(ouR)) { alert('请填写有效的输入、缓存读和输出单价'); return; }
+    const cwR = cwRaw === '' || isNaN(parseFloat(cwRaw)) ? inR : parseFloat(cwRaw);
+    draftModelOverrides[key] = {
+      inputUsdPerM: Math.max(0, inR),
+      cacheUsdPerM: Math.max(0, caR),
+      cacheWriteUsdPerM: Math.max(0, cwR),
+      outputUsdPerM: Math.max(0, ouR)
+    };
+    document.getElementById('fOvModel').value = '';
+    renderOverrideList();
   }
 
   function toggleTokForm() {
@@ -639,6 +865,15 @@
       document.getElementById('fCaR').value = latestTok.cacheUsdPerM;
       document.getElementById('fOuR').value = latestTok.outputUsdPerM;
       document.getElementById('fFx').value = latestTok.usdToCny;
+      draftModelOverrides = JSON.parse(JSON.stringify(latestTok.modelOverrides || {}));
+      const dl = document.getElementById('tokModelSuggestions');
+      dl.replaceChildren();
+      for (const k of Object.keys(getDetectedModelMap())) {
+        const opt = document.createElement('option');
+        opt.value = k;
+        dl.append(opt);
+      }
+      renderOverrideList();
     }
   }
   async function saveTokPricing() {
@@ -648,7 +883,8 @@
         inputUsdPerM: parseFloat(document.getElementById('fInR').value || '2.0'),
         cacheUsdPerM: parseFloat(document.getElementById('fCaR').value || '0.2'),
         outputUsdPerM: parseFloat(document.getElementById('fOuR').value || '12.0'),
-        usdToCny: parseFloat(document.getElementById('fFx').value || '7.25')
+        usdToCny: parseFloat(document.getElementById('fFx').value || '7.25'),
+        modelOverrides: draftModelOverrides
       })
     });
     toggleTokForm();
