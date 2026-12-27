@@ -1,8 +1,9 @@
-# Net & API Monitor + Dust 电脑变动对比
+# WinGuard Monitor · Windows 本机只读监控与变动快照对比
 
-一款面向 Windows 10/11 的轻量级 **网络纯净度监控 + 境外 Google 每秒延迟波动 + 多平台 API 余额与 Token 费用统计 + 掉线日志排障** 工具，并附带自动收起的 **桌面网络挂件**。
+一款面向 Windows 10/11 的轻量级 **本机网络延迟监控 + 多智能体本地 Token 用量估算 + Dust 电脑变动快照对比 + 掉线日志排障** 工具，附带自动收起的桌面挂件与可选 Windhawk 任务栏延迟插件。
 
-> **基于上游 v1.0.0 的 Dust 集成版** · 查看完整 [更新日志 (CHANGELOG.md)](CHANGELOG.md)<br>
+> **说明**：只读查看本机指标与快照，不修改系统设置；Token 用量按本机日志估算，不代表官方账单；示例截图中的网络与延迟数据仅供演示。  
+> **基于上游 v1.0.0 的集成改版** · 查看完整 [更新日志 (CHANGELOG.md)](CHANGELOG.md)<br>
 > **纯 Windows 原生 PowerShell + .NET 实现，零外部依赖**（无需安装 Python、Node.js 或 Docker），解压双击即可运行。
 
 ### 立即下载（Windows 10 / 11 免安装版）
