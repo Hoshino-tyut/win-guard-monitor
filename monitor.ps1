@@ -418,11 +418,14 @@ function Get-LiveAgentProgress {
 }
 
 $cfg = Load-Config
+$taskbarScript = Join-Path $PSScriptRoot 'taskbar-status.ps1'
 
 if ($Once) {
     $pUri = Resolve-ProxyUri $cfg
     $g = & $googleProbeBlock $cfg.googleTestUrl $pUri $cfg.timeoutMs
+    $sampleTime = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $ip = & $ipPurityBlock $pUri
+    try { & $taskbarScript $g $ip ([bool]$pUri) $sampleTime $cfg.highLatencyMs $cfg.googleIntervalMs $cfg.timeoutMs } catch {}
     Write-Host "Proxy: $(if($pUri){$pUri}else{'Direct'}) | Google: $(if($g.ok){"$($g.ms)ms"}else{'FAIL'}) | IP: $($ip.ip) ($($ip.fullLocation)) | Risk: $($ip.riskScore) ($($ip.purityLabel))"
     exit 0
 }
@@ -1092,6 +1095,7 @@ $gTimer.Add_Tick({
         $shared.TriggerIpRefresh = $true
     }
     $st.GBusy = $true
+    $st.GoogleProxy = $shared.ProxyUri
     $ps = [powershell]::Create()
     [void]$ps.AddScript($googleProbeBlock).AddArgument($cfg.googleTestUrl).AddArgument($shared.ProxyUri).AddArgument($cfg.timeoutMs)
     $st.GJob = $ps; $st.GHandle = $ps.BeginInvoke()
@@ -1101,6 +1105,9 @@ $gTimer.Add_Tick({
 $tokenScript = Join-Path $PSScriptRoot 'tokens.ps1'
 $tokenCache = @{}
 $tokenWorker = [PowerShell]::Create()
+# Keep at most one file write in flight. Slow disks only delay the taskbar.
+$taskbarWorker = $null
+try { if (Test-Path -LiteralPath $taskbarScript) { $taskbarWorker = [PowerShell]::Create() } } catch {}
 $pollTimer = New-Object System.Windows.Forms.Timer
 $pollTimer.Interval = 250
 $pollTimer.Add_Tick({
@@ -1114,6 +1121,10 @@ $pollTimer.Add_Tick({
             $out = $st.GJob.EndInvoke($st.GHandle)
             if ($out -and $out.Count -gt 0) {
                 $pt = $out[0]
+                $st.TaskbarGoogle = $pt
+                $st.TaskbarTime = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $st.TaskbarProxy = $st.GoogleProxy
+                $st.TaskbarDirty = $true
                 [void]$shared.GoogleHistory.Add($pt)
                 while ($shared.GoogleHistory.Count -gt $st.MaxPts) { $shared.GoogleHistory.RemoveAt(0) }
                 $arr = $shared.GoogleHistory.ToArray()
@@ -1208,6 +1219,9 @@ $pollTimer.Add_Tick({
             $out = $st.IpJob.EndInvoke($st.IpHandle)
             if ($out -and $out.Count -gt 0 -and $st.IpProxy -eq $shared.ProxyUri) {
                 $ipObj = $out[0]
+                $st.TaskbarIp = $ipObj
+                $st.TaskbarIpProxy = $st.IpProxy
+                $st.TaskbarDirty = $true
                 $shared.IpPurityJson = ($ipObj | ConvertTo-Json -Depth 4 -Compress)
                 $form.Route = Get-WidgetRoute $ipObj $shared.ProxyUri
                 if ($ipObj.ok) {
@@ -1222,6 +1236,25 @@ $pollTimer.Add_Tick({
             if ($st.IpJob) { $st.IpJob.Dispose() }
             $st.IpJob = $null; $st.IpHandle = $null; $st.IpBusy = $false
         }
+    }
+
+    if ($taskbarWorker) {
+        try {
+            if ($st.TaskbarHandle -and $st.TaskbarHandle.IsCompleted) {
+                try { [void]$taskbarWorker.EndInvoke($st.TaskbarHandle) }
+                finally { $st.TaskbarHandle = $null }
+            }
+            if ($st.TaskbarDirty -and $st.TaskbarGoogle -and !$st.TaskbarHandle) {
+                $matchingIp = if ($st.TaskbarIpProxy -eq $st.TaskbarProxy) { $st.TaskbarIp }
+                $taskbarWorker.Commands.Clear()
+                $taskbarWorker.Streams.ClearStreams()
+                [void]$taskbarWorker.AddCommand($taskbarScript).AddArgument($st.TaskbarGoogle).AddArgument($matchingIp).
+                    AddArgument([bool]$st.TaskbarProxy).AddArgument($st.TaskbarTime).AddArgument($cfg.highLatencyMs).
+                    AddArgument($gTimer.Interval).AddArgument($cfg.timeoutMs)
+                $st.TaskbarHandle = $taskbarWorker.BeginInvoke()
+                $st.TaskbarDirty = $false
+            }
+        } catch {}
     }
 
     # 3. API Balances refresh
@@ -1384,6 +1417,7 @@ try {
     [System.Windows.Forms.Application]::Run()
 } finally {
     $shared.Running = $false
+    try { if ($taskbarWorker) { $taskbarWorker.Stop(); $taskbarWorker.Dispose() } } catch {}
     try { $tokenWorker.Stop(); $tokenWorker.Dispose() } catch {}
     try { $dustPs.Stop(); $dustPs.Dispose() } catch {}
     try { $httpPs.Dispose() } catch {}
