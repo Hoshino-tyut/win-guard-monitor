@@ -21,6 +21,39 @@ try {
     Assert-Usage $rejected 'Reject UNC paths before disk access'
     $empty = Get-Sample
     Assert-Usage (!$empty.available -and $empty.totalTok -eq 0 -and $empty.agents.Count -eq 7) 'Empty installation'
+
+    # Use a separate profile for the same model on two agents, spanning local midnight.
+    $weekRoot = Join-Path $dir 'week'
+    $weekCache = @{}
+    $start = $now.Date.AddDays(-6)
+    Write-Fixture 'week\.gemini\antigravity\brain\a\transcript.jsonl' @(
+        '{"type":"PLANNER_RESPONSE","created_at":"@","model":"Shared-Model","input_tokens":100000}'.Replace('@',$start.AddSeconds(-1).ToUniversalTime().ToString('o')),
+        '{"type":"PLANNER_RESPONSE","created_at":"@","model":"Shared-Model","input_tokens":1000000,"cache_read_tokens":2000000,"cache_write_tokens":500000,"output_tokens":100000}'.Replace('@',$start.ToUniversalTime().ToString('o'))
+    )
+    Write-Fixture 'week\.grok\sessions\b\usage.json' '{"turns":[{"turnNumber":1,"endedAt":"2026-12-26T10:00:00","primaryModelId":"shared-model","inputTokens":1000000,"cachedReadTokens":500000,"cacheCreationTokens":250000,"outputTokens":125000,"modelCalls":2}]}'
+    $week = & $scan -ProfileRoot $weekRoot -Now $now -Cache $weekCache
+    Assert-Usage ($week.todayTotalTok -eq 1125000 -and $week.recent7dTotalTok -eq 4725000 -and
+        $week.monthTotalTok -eq 4825000 -and $week.yearTotalTok -eq 4825000 -and $week.totalTok -eq 4825000) 'recent7d starts at local midnight on day -6, keeps day -7 in month/year/total'
+    $sharedAgents = @($week.agents | Where-Object { $_.available })
+    $sharedModels = @($sharedAgents.models | Where-Object { $_.name -eq 'shared-model' })
+    Assert-Usage ($sharedModels.Count -eq 2 -and $sharedModels[0].recent7dTotalTok -eq 3600000 -and
+        $sharedModels[1].recent7dTotalTok -eq 1125000) 'recent7d shared model retains separate Antigravity and Grok usage'
+    $expected = @{InTok=4500000; CacheTok=2500000; CacheWriteTok=750000; OutTok=225000; TotalTok=4725000
+                  Calls=3; UserMsgs=1; Convs=2; Usd=7.2; Cny=52.2}
+    foreach ($key in $expected.Keys) {
+        $field = 'recent7d' + $key
+        if ($week.$field -ne $expected[$key] -or $empty.$field -ne 0) { throw "FAIL summary $field" }
+        foreach ($agent in $week.agents) {
+            $modelValue = if ($agent.available) { $agent.models[0].$field } else { 0 }
+            if ($null -eq $agent.$field -or $agent.$field -ne $modelValue) { throw "FAIL $($agent.name) $field" }
+        }
+        if (([decimal]$sharedModels[0].$field + [decimal]$sharedModels[1].$field) -ne $expected[$key]) { throw "FAIL model sum $field" }
+    }
+    Write-Host 'PASS recent7d counters and prices match across summary, agents and models'
+    $tomorrow = & $scan -ProfileRoot $weekRoot -Now $now.AddDays(1) -Cache $weekCache
+    Assert-Usage ($tomorrow.recent7dTotalTok -eq 1125000 -and $tomorrow.agents[0].models[0].recent7dTotalTok -eq 0 -and
+        $tomorrow.totalTok -eq $week.totalTok) 'recent7d rolls forward on warm cache without changing lifetime totals'
+
     $stamp = $now.ToUniversalTime().ToString('o')
     $yesterday = $now.Date.AddSeconds(-1).ToUniversalTime().ToString('o')
     $first = '{"timestamp":"@","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}'.Replace('@',$yesterday)

@@ -125,6 +125,75 @@
     tr:last-child td { border-bottom: none; }
     .tok-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:8px; }
     @media (max-width:760px) { .tok-cards { grid-template-columns:1fr; } }
+    .tok-share {
+      --slice-0:#61bafa; --slice-1:#4dd4b3; --slice-2:#b39afa; --slice-3:#f9b56a;
+      --slice-4:#f682a0; --slice-5:#a4d568; --slice-6:#8295ff; --slice-7:#e4cd66; --other:#8e9fb5;
+      margin-top:14px; padding:14px 0; border-block:1px solid var(--border);
+      font-size:13px; font-variant-numeric:tabular-nums;
+    }
+    [data-theme="light"] .tok-share {
+      --accent:#0369a1; --text-muted:#576980;
+      --slice-0:#247fc4; --slice-1:#159882; --slice-2:#8964d6; --slice-3:#dc822d;
+      --slice-4:#d8547a; --slice-5:#6d9d31; --slice-6:#5064cf; --slice-7:#bf9a19; --other:#78889d;
+    }
+    .share-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+    .share-head h2 { font-size:14px; font-weight:600; margin-right:auto; }
+    .share-options { display:flex; padding:3px; border-radius:8px; background:var(--bg); border:1px solid var(--border); }
+    .share-options button, .share-row {
+      border:0; border-radius:5px; background:none; color:inherit; font:inherit; font-variant-numeric:tabular-nums; cursor:pointer;
+    }
+    .share-options button { padding:4px 12px; font-size:12px; color:var(--text-muted); white-space:nowrap; }
+    .share-options button:hover { color:var(--text); }
+    .share-options [aria-pressed="true"] { background:var(--bg-card); color:var(--accent); font-weight:600; }
+    .tok-share button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+    .share-body:not([hidden]) {
+      display:grid; grid-template-columns:30% minmax(0,1fr); gap:24px; align-items:center; margin-top:12px;
+    }
+    .share-donut { position:relative; width:min(100%,232px); justify-self:center; }
+    .share-donut svg { display:block; width:100%; }
+    .share-donut circle { stroke:var(--slice); stroke-width:30; cursor:pointer; }
+    .share-donut svg:has(.active) circle:not(.active) { opacity:.45; }
+    .share-donut circle.active { stroke-width:36; }
+    .share-center {
+      position:absolute; inset:0; pointer-events:none; display:grid; align-content:center; text-align:center;
+      gap:2px; font-size:12px; color:var(--text-muted);
+    }
+    .share-center strong { font-size:23px; font-weight:650; color:var(--text); line-height:1.25; }
+    .share-row, .share-labels {
+      display:grid; width:100%; grid-template-columns:minmax(0,1fr) 68px minmax(122px,23%) minmax(102px,19%);
+      gap:10px; align-items:center; padding:7px 10px; text-align:right;
+    }
+    .share-labels { font-size:12px; color:var(--text-muted); padding-top:0; border-bottom:1px solid var(--border); }
+    .share-labels span:first-child, .share-name { text-align:left; }
+    .share-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .share-name::before {
+      content:""; display:inline-block; width:10px; height:10px; margin-right:9px; background:var(--slice); border-radius:3px;
+    }
+    .share-row strong { font-weight:600; }
+    .share-row.active { background:var(--bg); }
+    .share-row.active strong { color:var(--accent); }
+    .share-tip {
+      position:fixed; z-index:20; pointer-events:none; background:var(--bg-card); border:1px solid var(--border);
+      border-radius:9px; box-shadow:var(--shadow); padding:10px 14px; width:max-content; max-width:min(360px,100vw - 16px);
+      font-size:12px; line-height:1.8; overflow-wrap:anywhere; white-space:pre-line;
+    }
+    .share-tip strong { display:block; font-size:13px; margin-bottom:3px; }
+    .share-tip small { display:block; margin-top:5px; padding-top:5px; border-top:1px solid var(--border); font-size:12px; color:var(--text-muted); }
+    @media (max-width:760px) {
+      .share-body:not([hidden]) { grid-template-columns:minmax(0,1fr); gap:12px; }
+      .share-donut { width:200px; }
+      .share-center strong { font-size:20px; }
+      #sharePeriod { order:1; width:100%; }
+      .share-options button { flex:1; padding:6px; }
+    }
+    @media (max-width:560px) {
+      .share-labels { display:none; }
+      .share-row { grid-template-columns:minmax(0,1fr) auto; gap:2px 6px; padding:7px 4px; }
+      .share-row span:not(.share-name) { color:var(--text-muted); font-size:12px; }
+      .share-tokens { text-align:left; padding-left:19px; }
+      .share-tokens::after { content:" Tokens"; }
+      .share-options button { padding-inline:3px; }
+    }
     .tok-table { font-variant-numeric:tabular-nums; white-space:nowrap; }
     .tok-table :is(td,th):not(:first-child) { text-align:right; }
     .tok-table small { display:block; margin-top:4px; color:var(--text-muted); font-size:12px; }
@@ -301,6 +370,40 @@
       <span>今日明细: -</span>
       <span>历史总计: -</span>
     </div>
+
+    <section class="tok-share" aria-labelledby="shareTitle">
+      <div class="share-head">
+        <h2 id="shareTitle">各模型消耗占比</h2>
+        <div class="share-options" id="sharePeriod" role="group" aria-label="时间范围">
+          <button type="button" value="today" aria-pressed="false">今日</button>
+          <button type="button" value="recent7d" aria-pressed="true">近 7 天</button>
+          <button type="button" value="month" aria-pressed="false">本月</button>
+          <button type="button" value="year" aria-pressed="false">本年</button>
+          <button type="button" value="total" aria-pressed="false">全部</button>
+        </div>
+        <div class="share-options" id="shareMetric" role="group" aria-label="统计口径">
+          <button type="button" value="TotalTok" aria-pressed="true">按 Token</button>
+          <button type="button" value="Cny" aria-pressed="false">按参考费用</button>
+        </div>
+      </div>
+      <div class="empty" id="shareEmpty" role="status">正在读取模型用量…</div>
+      <div class="share-body" id="shareBody" hidden>
+        <div class="share-donut">
+          <svg id="shareRing" viewBox="0 0 220 220" fill="none" aria-hidden="true"></svg>
+          <div class="share-center" aria-live="polite">
+            <strong id="shareValue"></strong>
+            <span id="shareLabel"></span>
+          </div>
+        </div>
+        <div>
+          <div class="share-labels" aria-hidden="true">
+            <span>模型</span><span>占比</span><span>Token 数</span><span>参考费用</span>
+          </div>
+          <div id="shareLegend"></div>
+        </div>
+      </div>
+      <div class="share-tip" id="shareTip" role="tooltip" hidden></div>
+    </section>
 
     <div class="table-wrap">
       <table class="tok-table" aria-label="各智能体与模型 Token、调用次数与参考费用">
@@ -753,6 +856,192 @@
     document.getElementById('tokRows').replaceChildren(rows);
   }
 
+  function getModelShares(usage, period, metric) {
+    const fields = ['TotalTok','InTok','CacheTok','CacheWriteTok','OutTok','Calls','Cny','Usd'];
+    const byName = new Map();
+    function add(target, source, prefix = '') {
+      for (const field of fields) {
+        let value = Number(source[prefix + field]);
+        // Model CNY is rounded to cents, USD retains four decimal places.
+        if (field === 'Cny' && !value) value = source[prefix + 'Usd'] * usage.usdToCny;
+        target[field] = (target[field] || 0) + (Number.isFinite(value) ? value : 0);
+      }
+    }
+    for (const agent of usage.agents) {
+      for (const m of (agent.models || [])) {
+        if (!m[period+'TotalTok'] && !m[period+'Cny'] && !m[period+'Usd']) continue;
+        const name = String(m.name || '').trim() || '(未记录模型)';
+        const key = name.toLowerCase();
+        if (!byName.has(key)) byName.set(key, {name, agents:[]});
+        const model = byName.get(key);
+        if (!model.agents.includes(agent.name)) model.agents.push(agent.name);
+        add(model, m, period);
+      }
+    }
+    const slices = [...byName.values()].filter(m => m[metric] > 0).sort((a,b) => b[metric] - a[metric]);
+    if (slices.length > 8) {
+      const tail = slices.splice(7);
+      const other = {
+        name:`其他（${tail.length} 个模型）`,
+        agents:[...new Set(tail.flatMap(m => m.agents))],
+        members:tail.slice(0,3)
+      };
+      for (const m of tail) add(other, m);
+      slices.push(other);
+    }
+    return slices;
+  }
+
+  const renderModelShare = (() => {
+    const root = document.querySelector('.tok-share');
+    const ring = document.getElementById('shareRing');
+    const legend = document.getElementById('shareLegend');
+    const empty = document.getElementById('shareEmpty');
+    const tip = document.getElementById('shareTip');
+    const count = n => n.toLocaleString('zh-CN');
+    const money = n => n > 0 && n < 0.01 ? '<¥0.01' : '¥' + n.toFixed(2);
+    const percent = n => n < 0.1 ? '<0.1%' : n > 99.9 && n < 100 ? '>99.9%' : n.toFixed(1) + '%';
+    let previous = '';
+    let palette = Array(8).fill(null);
+
+    function hideTip() {
+      if (tip.hidden) return;
+      tip.hidden = true;
+      for (const el of root.querySelectorAll('.active')) el.classList.remove('active');
+    }
+
+    function showTip(row, arc, title, details, tail, event) {
+      hideTip();
+      row.classList.add('active');
+      arc.classList.add('active');
+      const heading = document.createElement('strong');
+      heading.textContent = title;
+      tip.replaceChildren(heading, details);
+      if (tail) {
+        const list = document.createElement('small');
+        list.textContent = tail;
+        tip.append(list);
+      }
+      tip.hidden = false;
+      const rect = row.getBoundingClientRect();
+      const x = event.clientX ?? rect.left;
+      const y = event.clientY ?? rect.top;
+      const left = x + 14 + tip.offsetWidth <= innerWidth - 8 ? x + 14 : x - tip.offsetWidth - 14;
+      const top = y > tip.offsetHeight + 14 ? y - tip.offsetHeight - 10 : (event.clientY ?? rect.bottom) + 10;
+      tip.style.left = Math.max(8, Math.min(left, innerWidth - tip.offsetWidth - 8)) + 'px';
+      tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+    }
+
+    function render() {
+      if (!latestTok) return;
+      const period = root.querySelector('#sharePeriod [aria-pressed=true]');
+      const metric = root.querySelector('#shareMetric [aria-pressed=true]').value;
+      const byCost = metric === 'Cny';
+      const slices = getModelShares(latestTok, period.value, metric);
+      const hasHistory = !slices.length && period.value !== 'total' &&
+        getModelShares(latestTok, 'total', metric).length > 0;
+      // Keep hover and keyboard focus intact during unchanged 10-second polls.
+      const signature = JSON.stringify([period.value, metric, slices, hasHistory]);
+      if (signature === previous) return;
+      previous = signature;
+      hideTip();
+      const focused = legend.querySelector(':focus .share-name')?.textContent;
+      ring.replaceChildren();
+      legend.replaceChildren();
+      empty.hidden = !!slices.length;
+      document.getElementById('shareBody').hidden = !slices.length;
+      const label = period.textContent;
+      if (!slices.length) {
+        empty.textContent = label + (byCost ? '暂无可统计的参考费用。' : '暂无模型用量。') +
+          (hasHistory ? '选择「全部」查看历史记录。' : byCost ? '可切换到「按 Token」查看用量。' : '');
+        return;
+      }
+      const total = slices.reduce((sum,m) => sum + m[metric], 0);
+      const compact = total >= 1e9 ? (total / 1e9).toFixed(2) + 'B' : fmtTok(total);
+      document.getElementById('shareValue').textContent = byCost
+        ? (total < 1e5 ? money(total) : '¥' + compact) : compact;
+      document.getElementById('shareLabel').textContent = label + (byCost ? ' · 参考费用' : ' · Tokens');
+
+      // Keep each visible model's color when changing the ranking or time range.
+      const visible = slices.filter(m => !m.members).map(m => m.name.toLowerCase());
+      palette = palette.map(key => visible.includes(key) ? key : null);
+      for (const key of visible) {
+        if (!palette.includes(key)) palette[palette.indexOf(null)] = key;
+      }
+      let offset = 0;
+      for (const m of slices) {
+        const pct = m[metric] / total * 100;
+        const share = percent(pct);
+        const color = m.members ? 'var(--other)' : `var(--slice-${palette.indexOf(m.name.toLowerCase())})`;
+        // pathLength expresses the arc and gap in percent of the circumference.
+        const gap = slices.length === 1 ? 0 : Math.min(0.45, pct * 0.12);
+        const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        arc.setAttribute('cx', 110);
+        arc.setAttribute('cy', 110);
+        arc.setAttribute('r', 90);
+        arc.setAttribute('pathLength', 100);
+        arc.setAttribute('transform', 'rotate(-90 110 110)');
+        arc.setAttribute('stroke-dasharray', `${pct - gap} 100`);
+        arc.setAttribute('stroke-dashoffset', -(offset + gap/2));
+        arc.style.setProperty('--slice', color);
+        offset += pct;
+        ring.append(arc);
+
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'share-row';
+        row.style.setProperty('--slice', color);
+        const name = document.createElement('span');
+        name.className = 'share-name';
+        name.textContent = m.name;
+        const ratio = document.createElement('strong');
+        ratio.textContent = share;
+        const tokens = document.createElement('span');
+        tokens.className = 'share-tokens';
+        tokens.textContent = count(m.TotalTok);
+        const cost = document.createElement('span');
+        cost.textContent = money(m.Cny);
+        row.append(name, ratio, tokens, cost);
+        legend.append(row);
+
+        const hit = m.InTok ? (m.CacheTok / m.InTok * 100).toFixed(1) + '%' : '—';
+        const title = `${m.name} · ${share}`;
+        const details = [
+          `智能体  ${m.agents.join('、')}`,
+          `${count(m.TotalTok)} Tokens · ${count(m.Calls)} 次调用`,
+          `输入 ${count(m.InTok)} · 输出 ${count(m.OutTok)}`,
+          `缓存读 ${count(m.CacheTok)} · 缓存写 ${count(m.CacheWriteTok)} · 命中率 ${hit}`,
+          `参考费用 ${money(m.Cny)} / $${m.Usd.toFixed(4)}`
+        ].join('\n');
+        const tail = m.members?.map(t => `${t.name} · ${byCost ? money(t.Cny) : count(t.TotalTok) + ' Tokens'}`).join('\n');
+        row.setAttribute('aria-label', [title,details,tail].filter(Boolean).join('\n'));
+        const show = event => showTip(row, arc, title, details, tail, event);
+        for (const el of [arc, row]) {
+          // A redraw under a stationary pointer must not undo Escape.
+          el.onpointermove = event => { if (!row.classList.contains('active')) show(event); };
+          el.onclick = event => show(event.detail ? event : {});
+          el.onpointerleave = event => { if (event.pointerType !== 'touch') hideTip(); };
+        }
+        if (focused === m.name) row.focus({preventScroll:true});
+        row.onfocus = show;
+        row.onblur = () => { if (row.classList.contains('active')) hideTip(); };
+      }
+    }
+
+    for (const options of root.querySelectorAll('.share-options')) {
+      options.onclick = event => {
+        if (event.target.tagName !== 'BUTTON') return;
+        for (const btn of options.children) btn.setAttribute('aria-pressed', btn === event.target);
+        render();
+      };
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
+    document.addEventListener('pointerdown', e => { if (!e.target.closest('.share-row, #shareRing circle')) hideTip(); });
+    window.addEventListener('scroll', hideTip, {passive:true});
+    window.addEventListener('resize', hideTip);
+    return render;
+  })();
+
   async function fetchTokens() {
     try {
       const res = await fetch('/api/tokens');
@@ -777,7 +1066,11 @@
       document.getElementById('tokDetail').innerHTML =
         `<span>今日明细：输入 ${fmtTok(s.todayInTok)} / 缓存读 ${fmtTok(s.todayCacheTok)}${todayCw} / 输出 ${fmtTok(s.todayOutTok)}${todayHit}</span>` +
         `<span>历史总计：${count(s.totalCalls)} 次调用 · ${fmtTok(s.totalTok)} Tokens（约 ${money(s.totalCny)} / $${Number(s.totalUsd || 0).toFixed(2)}）</span>`;
-    } catch { document.getElementById('tokSub').textContent = '用量更新失败，稍后自动重试'; }
+      renderModelShare();
+    } catch {
+      document.getElementById('tokSub').textContent = '用量更新失败，稍后自动重试';
+      if (!latestTok) document.getElementById('shareEmpty').textContent = '模型用量暂不可用，稍后自动重试';
+    }
   }
 
   function getDetectedModelMap() {

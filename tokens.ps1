@@ -504,7 +504,7 @@ function Get-RowCost($Row) {
     @{ Usd=$usd; Source=$resolved.Source; Rule=$r }
 }
 
-$periods = @{today=$Now.Date; month=$Now.Date.AddDays(1-$Now.Day)
+$periods = @{today=$Now.Date; recent7d=$Now.Date.AddDays(-6); month=$Now.Date.AddDays(1-$Now.Day)
              year=$Now.Date.AddDays(1-$Now.DayOfYear); total=[datetime]::MinValue}
 $countFields = 'InTok','CacheTok','CacheWriteTok','OutTok','Calls','UserMsgs','Convs'
 function New-UsageStats($Name) {
