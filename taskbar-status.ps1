@@ -1,7 +1,8 @@
 # Local snapshot only. Executed in a reusable runspace, independent of the UI.
 param(
     $Google, $IpInfo, [bool]$UseProxy, [long]$UpdatedAtMs,
-    [int]$HighLatencyMs, [int]$IntervalMs, [int]$TimeoutMs
+    [int]$HighLatencyMs, [int]$IntervalMs, [int]$TimeoutMs,
+    [int]$WebPort = 25776
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ try {
     # IP results may arrive later. Only the Google sample determines freshness.
     $ttlMs = [Math]::Max(10000L, 2L * $IntervalMs + $TimeoutMs + 1000)
     $ok = [bool]$Google.ok
+    $safePort = if ($WebPort -ge 1 -and $WebPort -le 65535) { $WebPort } else { 25776 }
     $snapshot = [ordered]@{
         version     = 1
         updatedAtMs = $UpdatedAtMs
@@ -27,6 +29,7 @@ try {
         countryCode = if ($IpInfo.ok -and $IpInfo.countryCode -match '^[a-z]{2}$') {
             $IpInfo.countryCode.ToUpperInvariant()
         } else { '' }
+        webPort     = $safePort
     }
     $json = ConvertTo-Json -InputObject $snapshot -Compress
     [void][IO.Directory]::CreateDirectory($folder)

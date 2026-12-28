@@ -47,7 +47,13 @@ try {
     & $writer @{ok=$false} @{ok=$false} $false ($now - 11000) 1200 1000 3500
     $s = [IO.File]::ReadAllText($path) | ConvertFrom-Json
     Assert-Status (!$s.ok -and $s.ms -eq -1 -and !$s.highLatency -and $s.ipStatus -eq 'failed' -and
-        $s.expiresAtMs -lt $now) 'expired offline sample'
+        $s.expiresAtMs -lt $now -and $s.webPort -eq 25776) 'expired offline sample and default webPort'
+    & $writer $google $ip $true $now 1200 1000 3500 31080
+    $s = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    Assert-Status ($s.webPort -eq 31080) 'custom webPort published'
+    & $writer $google $ip $true $now 1200 1000 3500 0
+    $s = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    Assert-Status ($s.webPort -eq 25776) 'invalid webPort falls back to 25776'
 } finally {
     $env:LOCALAPPDATA = $original
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

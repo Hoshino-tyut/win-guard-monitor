@@ -438,7 +438,8 @@ if ($Once) {
     $g = & $googleProbeBlock $cfg.googleTestUrl $pUri $cfg.timeoutMs
     $sampleTime = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $ip = & $ipPurityBlock $pUri
-    try { & $taskbarScript $g $ip ([bool]$pUri) $sampleTime $cfg.highLatencyMs $cfg.googleIntervalMs $cfg.timeoutMs } catch {}
+    $oncePort = if ($cfg.webPort -gt 0) { [int]$cfg.webPort } else { 25776 }
+    try { & $taskbarScript $g $ip ([bool]$pUri) $sampleTime $cfg.highLatencyMs $cfg.googleIntervalMs $cfg.timeoutMs $oncePort } catch {}
     Write-Host "Proxy: $(if($pUri){$pUri}else{'Direct'}) | Google: $(if($g.ok){"$($g.ms)ms"}else{'FAIL'}) | IP: $($ip.ip) ($($ip.fullLocation)) | Risk: $($ip.riskScore) ($($ip.purityLabel))"
     exit 0
 }
@@ -1087,7 +1088,7 @@ $itemDustCapture.Add_Click({
     $notifyIcon.ShowBalloonTip(3000,'Dust 电脑变动对比',$msg,[Windows.Forms.ToolTipIcon]::Info)
 })
 $notifyIcon.Add_DoubleClick({
-    if (!$form.Visible) { $form.Show() } else { & $openWeb }
+    if ($cfg.widget.enabled -ne $false -and !$form.Visible) { $form.Show() } else { & $openWeb }
 })
 $itemIp.Add_Click({ $shared.TriggerIpRefresh = $true })
 $itemCfg.Add_Click({ Start-Process notepad.exe $ConfigPath })
@@ -1288,7 +1289,7 @@ $pollTimer.Add_Tick({
                 $taskbarWorker.Streams.ClearStreams()
                 [void]$taskbarWorker.AddCommand($taskbarScript).AddArgument($st.TaskbarGoogle).AddArgument($matchingIp).
                     AddArgument([bool]$st.TaskbarProxy).AddArgument($st.TaskbarTime).AddArgument($cfg.highLatencyMs).
-                    AddArgument($gTimer.Interval).AddArgument($cfg.timeoutMs)
+                    AddArgument($gTimer.Interval).AddArgument($cfg.timeoutMs).AddArgument($webPort)
                 $st.TaskbarHandle = $taskbarWorker.BeginInvoke()
                 $st.TaskbarDirty = $false
             }

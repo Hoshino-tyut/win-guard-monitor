@@ -1,6 +1,6 @@
 # 方案 B · WinGuard 任务栏延迟
 
-适用于 Windows 11 x64 主屏横向任务栏。绿点表示 Google 探测成功，黄点表示达到 `config.json` 的 `highLatencyMs`，红点「离线」表示本次探测失败。文字随系统深浅色和任务栏 DPI 调整，鼠标可穿透。
+适用于 Windows 11 x64 主屏横向任务栏。绿点表示 Google 探测成功，黄点表示达到 `config.json` 的 `highLatencyMs`，红点「离线」表示本次探测失败。文字随系统深浅色和任务栏 DPI 调整，默认左键点击即可打开本机 Web 看板（可在设置中关闭「点击打开本地 Web 看板」以恢复鼠标穿透）。
 
 ## 安装
 
